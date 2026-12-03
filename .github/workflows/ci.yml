@@ -451,8 +451,12 @@ jobs:
           dart pub publish --dry-run | tee ../pub-dry-run.txt
           for file in \
             flutter_whisper_plugin.dll flutter_whisper_plugin.lib libflutter_whisper_plugin.so \
-            libflutter_whisper_ggml_native.a flutter_whisper.wasm +            flutter_whisper_webgpu.js flutter_whisper_webgpu.wasm; do
-            grep -F "$file" ../pub-dry-run.txt
+            libflutter_whisper_ggml_native.a flutter_whisper.wasm \
+            flutter_whisper_webgpu.js flutter_whisper_webgpu.wasm; do
+            if ! grep -F -- "$file" ../pub-dry-run.txt; then
+              echo "Missing from the pub.dev archive: $file" >&2
+              exit 1
+            fi
           done
       - name: Archive package for publishing
         run: |

@@ -99,7 +99,7 @@ Future<String> _download(
     final request = await client.getUrl(model.downloadUri);
     request.headers.set(
       HttpHeaders.userAgentHeader,
-      'flutter_whisper_ggml/0.2.1',
+      'flutter_whisper_ggml/0.2.0',
     );
     final response = await request.close();
     await control?.checkpoint();

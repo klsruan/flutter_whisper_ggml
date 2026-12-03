@@ -60,7 +60,7 @@ initialize.
 
 ```yaml
 dependencies:
-  flutter_whisper_ggml: ^0.2.1
+  flutter_whisper_ggml: ^0.2.0
 ```
 
 ```dart
