@@ -8,6 +8,7 @@ import 'package:ffi/ffi.dart';
 
 import 'exceptions.dart';
 import 'models.dart';
+import 'native_library.dart';
 import 'whisper_backend.dart';
 
 typedef _CreateN = Pointer<Void> Function(Pointer<Utf8>, Uint8, Uint8, Int32);
@@ -515,20 +516,7 @@ final class _Bindings {
         'fw_result_language',
       ),
       lastError = library.lookupFunction<_Text1N, _Text1D>('fw_last_error');
-  factory _Bindings.open() {
-    if (Platform.isIOS || Platform.isMacOS) {
-      return _Bindings(DynamicLibrary.process());
-    }
-    final libraryName = switch (Platform.operatingSystem) {
-      'windows' => 'flutter_whisper_plugin.dll',
-      'linux' || 'android' => 'libflutter_whisper_plugin.so',
-      _ => throw UnsupportedError(
-        'flutter_whisper native is unsupported on '
-        '${Platform.operatingSystem}.',
-      ),
-    };
-    return _Bindings(DynamicLibrary.open(libraryName));
-  }
+  factory _Bindings.open() => _Bindings(openWhisperNativeLibrary());
   final DynamicLibrary library;
   final _CountD deviceCount;
   final _IndexedTextD deviceName;

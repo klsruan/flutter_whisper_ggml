@@ -10,3 +10,15 @@ void fw_reset_vad(whisper_context* context, bool discard_model) {
     state->vad_context = nullptr;
   }
 }
+
+#ifdef __EMSCRIPTEN__
+bool fw_uses_gpu(const whisper_context* context) {
+  for (ggml_backend_t backend : context->state->backends) {
+    const auto type = ggml_backend_dev_type(ggml_backend_get_device(backend));
+    if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+      return true;
+    }
+  }
+  return false;
+}
+#endif

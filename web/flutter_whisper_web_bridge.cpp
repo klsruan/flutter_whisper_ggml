@@ -6,6 +6,9 @@
 
 #include <emscripten/emscripten.h>
 
+void fw_reset_vad(whisper_context* context, bool discard_model);
+bool fw_uses_gpu(const whisper_context* context);
+
 struct fw_web_context {
   whisper_context* whisper = nullptr;
   std::string result;
@@ -64,7 +67,10 @@ std::string segment_json(whisper_context* whisper, int index,
   std::ostringstream json;
   json << "{\"text\":\"" << json_escape(whisper_full_get_segment_text(whisper, index))
        << "\",\"start\":" << whisper_full_get_segment_t0(whisper, index)
-       << ",\"end\":" << whisper_full_get_segment_t1(whisper, index);
+       << ",\"end\":" << whisper_full_get_segment_t1(whisper, index)
+       << ",\"speakerTurnNext\":"
+       << (whisper_full_get_segment_speaker_turn_next(whisper, index) ? "true" : "false")
+       << ",\"noSpeechProbability\":" << whisper_full_get_segment_no_speech_prob(whisper, index);
   if (token_timestamps) {
     json << ",\"tokens\":[";
     const int count = whisper_full_n_tokens(whisper, index);
@@ -120,13 +126,26 @@ EMSCRIPTEN_KEEPALIVE void fw_web_destroy(fw_web_context* context) {
   delete context;
 }
 
-EMSCRIPTEN_KEEPALIVE const char* fw_web_transcribe(
+EMSCRIPTEN_KEEPALIVE int fw_web_uses_gpu(const fw_web_context* context) {
+  return context != nullptr && fw_uses_gpu(context->whisper);
+}
+
+EMSCRIPTEN_KEEPALIVE const char* fw_web_transcribe_v2(
     fw_web_context* context, const float* samples, int sample_count,
     const char* language, int translate, int threads, const char* initial_prompt,
-    float temperature, int token_timestamps, int no_context, int single_segment) {
+    float temperature, int token_timestamps, int no_context, int single_segment,
+    int beam_search, int beam_size, float beam_patience, int best_of,
+    const char* vad_path, int reload_vad, float vad_threshold,
+    int min_speech_ms, int min_silence_ms, float max_speech_seconds,
+    int speech_padding_ms, float samples_overlap,
+    int offset_ms, int duration_ms, int max_segment_length, int split_on_word,
+    int max_tokens, int audio_context, int tiny_diarize, const char* suppress_regex,
+    float temperature_increment, float entropy_threshold,
+    float log_probability_threshold, float no_speech_threshold) {
   if (context == nullptr || samples == nullptr || sample_count <= 0) return nullptr;
   if (cancellation_requested()) return nullptr;
-  auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+  auto params = whisper_full_default_params(
+      beam_search ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
   params.language = whisper_is_multilingual(context->whisper)
       ? (language == nullptr ? "auto" : language)
       : "en";
@@ -140,6 +159,30 @@ EMSCRIPTEN_KEEPALIVE const char* fw_web_transcribe(
   params.token_timestamps = include_tokens;
   params.no_context = no_context != 0;
   params.single_segment = single_segment != 0;
+  params.beam_search.beam_size = beam_size;
+  params.beam_search.patience = beam_patience;
+  params.greedy.best_of = best_of;
+  params.offset_ms = offset_ms;
+  params.duration_ms = duration_ms;
+  params.max_len = max_segment_length;
+  params.split_on_word = split_on_word != 0;
+  params.max_tokens = max_tokens;
+  params.audio_ctx = audio_context;
+  params.tdrz_enable = tiny_diarize != 0;
+  params.suppress_regex = suppress_regex;
+  params.temperature_inc = temperature_increment;
+  params.entropy_thold = entropy_threshold;
+  params.logprob_thold = log_probability_threshold;
+  params.no_speech_thold = no_speech_threshold;
+  params.vad = vad_path != nullptr;
+  params.vad_model_path = vad_path;
+  params.vad_params.threshold = vad_threshold;
+  params.vad_params.min_speech_duration_ms = min_speech_ms;
+  params.vad_params.min_silence_duration_ms = min_silence_ms;
+  params.vad_params.max_speech_duration_s = max_speech_seconds;
+  params.vad_params.speech_pad_ms = speech_padding_ms;
+  params.vad_params.samples_overlap = samples_overlap;
+  fw_reset_vad(context->whisper, reload_vad != 0);
   params.print_progress = false;
   params.print_realtime = false;
   params.print_timestamps = false;
@@ -159,6 +202,13 @@ EMSCRIPTEN_KEEPALIVE const char* fw_web_transcribe(
   for (int i = 0; i < count; ++i) {
     if (i > 0) json << ',';
     json << segment_json(context->whisper, i, include_tokens);
+  }
+  json << "],\"vadSegments\":[";
+  const int vad_count = params.vad ? whisper_full_n_vad_segments(context->whisper) : 0;
+  for (int i = 0; i < vad_count; ++i) {
+    if (i > 0) json << ',';
+    json << "{\"start\":" << whisper_full_get_vad_segment_t0(context->whisper, i)
+         << ",\"end\":" << whisper_full_get_vad_segment_t1(context->whisper, i) << '}';
   }
   json << "]}";
   context->result = json.str();

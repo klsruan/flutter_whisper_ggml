@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 import 'package:web/web.dart' as web;
 
@@ -16,10 +17,10 @@ Future<WhisperBackend> loadBackend(
   void Function(int progress)? onProgress,
 }) => WebWhisperBackend.load(modelPath, config, onProgress: onProgress);
 
-WhisperAudioDecoder createAudioDecoder() => WebWavAudioDecoder();
+WhisperAudioDecoder createAudioDecoder() => WebAudioDecoder();
 
-List<WhisperDevice> get availableDevices => const [
-  WhisperDevice(
+List<WhisperDevice> get availableDevices => [
+  const WhisperDevice(
     index: 0,
     gpuIndex: null,
     name: 'WASM',
@@ -28,10 +29,20 @@ List<WhisperDevice> get availableDevices => const [
     freeMemory: 0,
     totalMemory: 0,
   ),
+  if (web.window.navigator.getProperty<JSAny?>('gpu'.toJS) != null)
+    const WhisperDevice(
+      index: 1,
+      gpuIndex: 0,
+      name: 'WebGPU',
+      description: 'Browser GPU with WASM fallback',
+      type: WhisperDeviceType.gpu,
+      freeMemory: 0,
+      totalMemory: 0,
+    ),
 ];
 
-/// Browser WAV decoder for HTTP, asset and local `blob:` URLs.
-final class WebWavAudioDecoder implements WhisperAudioDecoder {
+/// Browser WAV and MP3 decoder for HTTP, asset and local `blob:` URLs.
+final class WebAudioDecoder implements WhisperAudioDecoder {
   @override
   Future<void> cancel() async {}
 
@@ -57,18 +68,45 @@ final class WebWavAudioDecoder implements WhisperAudioDecoder {
         'Could not fetch the Web audio file (${response.status}): $uri',
       );
     }
-    final contentType = response.headers.get('content-type') ?? '';
+    final contentType =
+        response.headers.get('content-type')?.toLowerCase() ?? '';
     final path = Uri.tryParse(uri)?.path.toLowerCase() ?? '';
-    if (!path.endsWith('.wav') &&
-        !contentType.contains('wav') &&
-        !uri.startsWith('blob:')) {
+    final isWav = path.endsWith('.wav') || contentType.contains('wav');
+    final isMp3 = path.endsWith('.mp3') || contentType.contains('audio/mpeg');
+    if (!isWav && !isMp3 && !uri.startsWith('blob:')) {
       throw const WhisperException(
-        'flutter_whisper accepts only WAV files. Convert the input to mono '
-        '16 kHz PCM16 WAV before transcription.',
+        'Select a WAV or MP3 file for Web transcription.',
       );
     }
     final buffer = await response.arrayBuffer().toDart;
-    return decodeWavPcm(buffer.toDart.asUint8List());
+    final bytes = buffer.toDart.asUint8List();
+    final hasWavHeader =
+        bytes.length >= 12 &&
+        ByteData.sublistView(bytes).getUint32(0) == 0x52494646 &&
+        ByteData.sublistView(bytes).getUint32(8) == 0x57415645;
+    if (isWav || hasWavHeader) return decodeWavPcm(bytes);
+
+    final web.AudioBuffer audio;
+    try {
+      final context = web.OfflineAudioContext(1.toJS, 1, 16000);
+      audio = await context.decodeAudioData(buffer).toDart;
+    } catch (_) {
+      throw const WhisperException(
+        'The browser could not decode the audio. Select a valid MP3 or WAV file.',
+      );
+    }
+    final channels = audio.numberOfChannels;
+    final first = audio.getChannelData(0).toDart;
+    if (channels == 1) return first;
+
+    final mono = Float32List(audio.length);
+    for (var channel = 0; channel < channels; channel++) {
+      final samples = audio.getChannelData(channel).toDart;
+      for (var i = 0; i < mono.length; i++) {
+        mono[i] += samples[i] / channels;
+      }
+    }
+    return mono;
   }
 }
 

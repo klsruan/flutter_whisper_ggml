@@ -125,6 +125,7 @@ Desktop.ini
 
 # Keep the official package WebAssembly binary tracked.
 !assets/web/flutter_whisper.wasm
+!assets/web/flutter_whisper_webgpu.wasm
 
 # Generated publication binaries
 /android/src/main/jniLibs/

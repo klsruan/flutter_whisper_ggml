@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_whisper_ggml/src/exceptions.dart';
-import 'package:flutter_whisper_ggml/src/native_wav_audio_decoder.dart';
+import 'package:flutter_whisper_ggml/src/native_audio_decoder.dart';
 import 'package:flutter_whisper_ggml/src/wav_pcm_decoder.dart';
 
 void main() {
@@ -73,19 +73,20 @@ void main() {
       samples: [0, 1000, -1000],
     );
     final wavFile = File('${directory.path}${Platform.pathSeparator}audio.wav');
-    final mp3File = File('${directory.path}${Platform.pathSeparator}audio.mp3');
+    final flacFile = File(
+      '${directory.path}${Platform.pathSeparator}audio.flac',
+    );
     await wavFile.writeAsBytes(wav);
-    await mp3File.writeAsBytes(wav);
-    final decoder = NativeWavAudioDecoder();
+    final decoder = NativeAudioDecoder();
     try {
       expect(await decoder.decode(wavFile.path), hasLength(3));
       await expectLater(
-        decoder.decode(mp3File.path),
+        decoder.decode(flacFile.path),
         throwsA(
           isA<WhisperException>().having(
             (error) => error.message,
             'message',
-            contains('only WAV'),
+            contains('WAV or MP3'),
           ),
         ),
       );

@@ -32,6 +32,7 @@ final class WebWhisperBackend implements WhisperBackend {
   static const _assetBase = 'assets/packages/flutter_whisper_ggml/assets/web';
   static const workerUrl = '$_assetBase/flutter_whisper_worker.js';
   static const moduleUrl = '$_assetBase/flutter_whisper.js';
+  static const webGpuModuleUrl = '$_assetBase/flutter_whisper_webgpu.js';
 
   static Future<WebWhisperBackend> load(
     String modelUrl,
@@ -51,13 +52,15 @@ final class WebWhisperBackend implements WhisperBackend {
     }
     final backend = WebWhisperBackend._(web.Worker(workerUrl.toJS));
     try {
-      await backend._request('init', {
+      final response = await backend._request('init', {
         'modelUrl': Uri.base.resolve(modelUrl).toString(),
         'moduleUrl': Uri.base.resolve(moduleUrl).toString(),
+        'webGpuModuleUrl': Uri.base.resolve(webGpuModuleUrl).toString(),
         'useGpu': config.useGpu,
         'gpuDevice': config.gpuDevice,
         'flashAttention': config.flashAttention,
       }, onProgress: onProgress);
+      backend._usingWebGpu = response['usingWebGpu'] == true;
       return backend;
     } catch (_) {
       backend.dispose();
@@ -72,6 +75,9 @@ final class WebWhisperBackend implements WhisperBackend {
   _CancelView? _activeCancel;
   var _nextRequest = 0;
   var _disposed = false;
+  var _usingWebGpu = false;
+
+  bool get usingWebGpu => _usingWebGpu;
 
   @override
   Future<WhisperResult> transcribe(
@@ -103,6 +109,33 @@ final class WebWhisperBackend implements WhisperBackend {
             'singleSegment': config.singleSegment,
             'initialPrompt': config.initialPrompt,
             'temperature': config.temperature,
+            'beamSearch': config.strategy == WhisperSamplingStrategy.beamSearch,
+            'beamSize': config.beamSize,
+            'beamPatience': config.beamPatience,
+            'bestOf': config.bestOf,
+            'offsetMs': config.offset.inMilliseconds,
+            'durationMs': config.duration?.inMilliseconds ?? 0,
+            'maxSegmentLength': config.maxSegmentLength,
+            'splitOnWord': config.splitOnWord,
+            'maxTokens': config.maxTokensPerSegment,
+            'audioContext': config.audioContext,
+            'tinyDiarize': config.tinyDiarize,
+            'suppressRegex': config.suppressRegex,
+            'temperatureIncrement': config.temperatureIncrement,
+            'entropyThreshold': config.entropyThreshold,
+            'logProbabilityThreshold': config.logProbabilityThreshold,
+            'noSpeechThreshold': config.noSpeechThreshold,
+            if (config.vad case final vad?)
+              'vad': {
+                'url': Uri.base.resolve(vad.modelPath).toString(),
+                'threshold': vad.threshold,
+                'minSpeechMs': vad.minimumSpeechDuration.inMilliseconds,
+                'minSilenceMs': vad.minimumSilenceDuration.inMilliseconds,
+                'maxSpeechSeconds':
+                    vad.maximumSpeechDuration.inMilliseconds / 1000,
+                'paddingMs': vad.speechPadding.inMilliseconds,
+                'samplesOverlap': vad.samplesOverlap,
+              },
           },
         },
         onProgress: onProgress,
@@ -222,6 +255,14 @@ WhisperResult _resultFromJson(Map<String, Object?> value) {
   return WhisperResult(
     language: value['language']?.toString() ?? '',
     segments: segments,
+    vadSegments: [
+      for (final region
+          in (value['vadSegments'] as List? ?? const []).cast<Map>())
+        WhisperVadSegment(
+          start: _centiseconds(region['start']),
+          end: _centiseconds(region['end']),
+        ),
+    ],
   );
 }
 
@@ -229,6 +270,8 @@ WhisperSegment _segmentFromJson(Map<String, Object?> data) => WhisperSegment(
   text: data['text']?.toString() ?? '',
   start: _centiseconds(data['start']),
   end: _centiseconds(data['end']),
+  speakerTurnNext: data['speakerTurnNext'] == true,
+  noSpeechProbability: (data['noSpeechProbability'] as num?)?.toDouble() ?? 0,
   tokens: (data['tokens'] as List? ?? const [])
       .map((raw) {
         final token = raw as Map;

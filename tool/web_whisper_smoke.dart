@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_whisper_ggml/flutter_whisper.dart';
 import 'package:flutter_whisper_ggml/src/platform_runtime_web.dart';
+import 'package:flutter_whisper_ggml/src/web_whisper_backend.dart';
 import 'package:web/web.dart' as web;
 
 @JS('Promise.reject')
@@ -17,6 +18,7 @@ Future<void> main() async {
     if (storage.getItem('whisper-cache-reload') == null) {
       await WhisperModelManager.clearWebCache();
       await _testTranscription();
+      await _testWebGpu();
       await _setModelNetwork(false);
       storage.setItem('whisper-cache-reload', 'yes');
       web.window.location.reload();
@@ -33,6 +35,36 @@ Future<void> main() async {
         web.RequestInit(method: 'POST', body: jsonEncode(result).toJS),
       )
       .toDart;
+}
+
+Future<void> _testWebGpu() async {
+  final webGpuMode = Uri.base.queryParameters['webGpuMode'];
+  final backend = await WebWhisperBackend.load(
+    '/web_fixtures/ggml-tiny.en-q5_1.bin',
+    const WhisperModelConfig(useGpu: true),
+  );
+  try {
+    if (webGpuMode == '1') {
+      _check(
+        backend.usingWebGpu,
+        'WebGPU was requested but WASM CPU was selected.',
+      );
+    }
+    if (webGpuMode == 'fallback') {
+      _check(!backend.usingWebGpu, 'The blocked GPU module must fall back to CPU.');
+    }
+    final samples = await createAudioDecoder().decode('/web_fixtures/jfk.wav');
+    final result = await backend.transcribe(
+      samples,
+      const WhisperTranscribeConfig(),
+    );
+    _check(
+      result.text.toLowerCase().contains('ask not'),
+      'GPU preference transcription failed.',
+    );
+  } finally {
+    backend.dispose();
+  }
 }
 
 void _check(bool condition, String message) {
@@ -85,6 +117,20 @@ Future<void> _testPersistentCache() async {
       result.text.toLowerCase().contains('ask not'),
       'Could not transcribe using the cached model after a reload.',
     );
+    final response = await web.window
+        .fetch('/web_fixtures/jfk.mp3'.toJS)
+        .toDart;
+    final mp3 = await response.blob().toDart;
+    final url = web.URL.createObjectURL(mp3);
+    try {
+      final compressed = await whisper.transcribeFile(url);
+      _check(
+        compressed.text.toLowerCase().contains('ask not'),
+        'Could not transcribe an MP3 selected through a blob URL.',
+      );
+    } finally {
+      web.URL.revokeObjectURL(url);
+    }
   } finally {
     await whisper.dispose();
   }
@@ -173,6 +219,7 @@ Future<void> _testTranscription() async {
     );
 
     final samples = await createAudioDecoder().decode(wavUrl);
+    await _testVadAndBeam(whisper, samples);
     final longer = Float32List(samples.length * 12);
     for (var offset = 0; offset < longer.length; offset += samples.length) {
       longer.setAll(offset, samples);
@@ -218,4 +265,65 @@ Future<void> _testTranscription() async {
   } finally {
     await whisper.dispose();
   }
+}
+
+Future<void> _testVadAndBeam(FlutterWhisper whisper, Float32List speech) async {
+  const silence = 32000;
+  final padded = Float32List(speech.length + silence * 2);
+  padded.setAll(silence, speech);
+  const vad = WhisperVadConfig(
+    modelPath: '/web_fixtures/ggml-silero-v6.2.0.bin',
+  );
+  final timings = <String>[];
+  for (final useVad in [false, true]) {
+    final elapsed = Stopwatch()..start();
+    int? firstSegmentMs;
+    final windows = await whisper
+        .transcribeStream(
+          Stream.value(padded),
+          window: Duration(milliseconds: padded.length ~/ 16),
+          config: WhisperTranscribeConfig(
+            threads: 2,
+            noContext: true,
+            vad: useVad ? vad : null,
+          ),
+          onSegment: (_) => firstSegmentMs ??= elapsed.elapsedMilliseconds,
+        )
+        .toList();
+    final result = windows.single.result;
+    _check(
+      result.text.toLowerCase().contains('ask not'),
+      'Missing speech with VAD=$useVad.',
+    );
+    _check(result.vadSegments.isNotEmpty == useVad, 'Unexpected VAD regions.');
+    timings.add(
+      'VAD=$useVad first=${firstSegmentMs}ms total=${elapsed.elapsedMilliseconds}ms',
+    );
+  }
+  final check = await whisper.transcribe(
+    Float32List(silence),
+    config: const WhisperTranscribeConfig(vad: vad),
+  );
+  _check(
+    check.segments.isEmpty && check.vadSegments.isEmpty,
+    'VAD retained speech from the previous request.',
+  );
+  final beam = await whisper.transcribe(
+    speech,
+    config: const WhisperTranscribeConfig(
+      threads: 2,
+      strategy: WhisperSamplingStrategy.beamSearch,
+    ),
+  );
+  _check(
+    beam.text.toLowerCase().contains('ask not') && beam.vadSegments.isEmpty,
+    'Beam search failed after switching VAD off.',
+  );
+  // Report local measurements to the Chrome smoke runner.
+  await web.window
+      .fetch(
+        '/__whisper_vad_timings'.toJS,
+        web.RequestInit(method: 'POST', body: timings.join(' | ').toJS),
+      )
+      .toDart;
 }

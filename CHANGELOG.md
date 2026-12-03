@@ -4,7 +4,20 @@ All notable changes to `flutter_whisper_ggml` are documented here. This project
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## 0.2.0
+
+- Added WebGPU acceleration with a CPU WebAssembly fallback when the browser
+  or adapter cannot initialize the GPU runtime.
+- Added Vulkan acceleration to the packaged Android ARM64 and x86_64 builds
+  with CPU available on devices without a compatible GPU.
+- Enabled Metal in the iOS and macOS XCFramework builds, with CPU available
+  when Metal cannot initialize or when explicitly requested.
+- Added MP3 transcription on Android, iOS, Linux, macOS, Windows and Web,
+  including PCM streaming from a selected file in the example.
+- Added optional Silero VAD, beam search, and advanced decoding controls on
+  Web. The Chrome integration test compares transcription with and without VAD.
+- Added continuous PCM input through `FlutterWhisper.transcribeStream`, with
+  stream-relative timestamps, final-window flushing, and cancellation.
 
 ## 0.1.0
 

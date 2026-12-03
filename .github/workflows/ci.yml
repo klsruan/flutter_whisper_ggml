@@ -14,7 +14,7 @@ env:
   FLUTTER_VERSION: 3.38.6
   WHISPER_VERSION: v1.9.5
   FLUTTER_WHISPER_CPP_DIR: ${{ github.workspace }}/build/whisper.cpp
-  EMSCRIPTEN_VERSION: 4.0.7
+  EMSCRIPTEN_VERSION: 7.0.0
 
 jobs:
   quality:
@@ -54,6 +54,8 @@ jobs:
     name: Android ARM64 and x86_64
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      FLUTTER_WHISPER_GPU_BACKEND: VULKAN
     steps:
       - uses: actions/checkout@v4
       - name: Clone whisper.cpp
@@ -72,6 +74,13 @@ jobs:
           cache: true
       - name: Select the CI JDK for Flutter
         run: flutter config --jdk-dir="$JAVA_HOME"
+      - name: Install Android Vulkan build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslc
+          prefix="$RUNNER_TEMP/whisper-android-vulkan"
+          bash tool/setup_android_vulkan.sh "$prefix"
+          echo "FLUTTER_WHISPER_ANDROID_VULKAN_SDK=$prefix" >> "$GITHUB_ENV"
       - name: Resolve dependencies
         run: flutter pub get --directory example
       - name: Build release APK
@@ -91,7 +100,15 @@ jobs:
             directory="build/staged/android/src/main/jniLibs/$abi"
             mkdir -p "$directory"
             unzip -p "$apk" "lib/$abi/libflutter_whisper_plugin.so" > "$directory/libflutter_whisper_plugin.so"
-            test -s "$directory/libflutter_whisper_plugin.so"
+            readelf --dyn-syms --wide "$directory/libflutter_whisper_plugin.so" > "$directory/exports.txt"
+            grep ' fw_decode_mp3$' "$directory/exports.txt"
+            grep ' fw_free_mp3$' "$directory/exports.txt"
+            if grep -E ' UND .* (vkEnumerateInstanceVersion|vkGetPhysicalDeviceFeatures2)(@|$)' "$directory/exports.txt"; then
+              echo "The Android runtime must resolve Vulkan 1.1 entry points through the loader." >&2
+              exit 1
+            fi
+            readelf -d "$directory/libflutter_whisper_plugin.so" | grep -F '[libvulkan.so]'
+            rm "$directory/exports.txt"
           done
       - name: Verify APK builds with the packaged runtime
         run: |
@@ -289,6 +306,8 @@ jobs:
           bash tool/build_web_wasm.sh Release
           test -s assets/web/flutter_whisper.js
           test -s assets/web/flutter_whisper.wasm
+          test -s assets/web/flutter_whisper_webgpu.js
+          test -s assets/web/flutter_whisper_webgpu.wasm
       - name: Resolve Web dependencies
         run: |
           flutter pub get
@@ -296,6 +315,8 @@ jobs:
       - name: Run browser-compatible tests
         run: flutter test --platform chrome test/result_formatters_test.dart
       - name: Transcribe real audio in Chrome
+        env:
+          WHISPER_TEST_WEBGPU: fallback
         run: bash tool/test_web_wasm.sh
       - name: Build Web release
         working-directory: example
@@ -305,12 +326,14 @@ jobs:
           WEB_PLUGIN_ASSETS=example/build/web/assets/packages/flutter_whisper_ggml/assets/web
           test -s "${WEB_PLUGIN_ASSETS}/flutter_whisper.js"
           test -s "${WEB_PLUGIN_ASSETS}/flutter_whisper.wasm"
+          test -s "${WEB_PLUGIN_ASSETS}/flutter_whisper_webgpu.js"
+          test -s "${WEB_PLUGIN_ASSETS}/flutter_whisper_webgpu.wasm"
           test -s "${WEB_PLUGIN_ASSETS}/flutter_whisper_worker.js"
           grep -q 'Cross-Origin-Opener-Policy' example/build/web/_headers
       - name: Stage WebAssembly and loader
         run: |
           mkdir -p build/staged/assets/web
-          cp assets/web/flutter_whisper.{js,wasm} build/staged/assets/web/
+          cp assets/web/flutter_whisper{,_webgpu}.{js,wasm} build/staged/assets/web/
       - uses: actions/upload-artifact@v4
         with:
           name: whisper-web
@@ -321,7 +344,7 @@ jobs:
     name: iOS and macOS
     runs-on: macos-15
     env:
-      FLUTTER_WHISPER_GPU_BACKEND: CPU
+      FLUTTER_WHISPER_GPU_BACKEND: METAL
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -339,6 +362,16 @@ jobs:
         run: |
           brew list ninja >/dev/null 2>&1 || brew install ninja
           bash tool/build_apple.sh
+      - name: Verify Metal backend and embedded kernels
+        run: |
+          for archive in {ios,macos}/flutter_whisper_ggml_native.xcframework/*/*.a; do
+            architectures="$(xcrun lipo -archs "$archive")"
+            for arch in $architectures; do
+              xcrun nm -arch "$arch" -Uj "$archive" > build/apple-metal-symbols.txt
+              grep '^_ggml_backend_metal_reg$' build/apple-metal-symbols.txt
+              grep '^_ggml_metallib_mul_mm_start$' build/apple-metal-symbols.txt
+            done
+          done
       - name: Resolve dependencies
         run: flutter pub get --directory example
       - name: Build iOS Simulator
@@ -363,6 +396,8 @@ jobs:
             nm -gU "$binary" | grep " _fw_prepare_transcription$"
             nm -gU "$binary" | grep " _fw_transcribe_v3$"
             nm -gU "$binary" | grep " _fw_last_error$"
+            nm -gU "$binary" | grep " _fw_decode_mp3$"
+            nm -gU "$binary" | grep " _fw_free_mp3$"
           done
       - name: Stage Apple XCFrameworks
         run: |
@@ -408,7 +443,7 @@ jobs:
             linux/prebuilt/x86_64/{CPU,VULKAN}/libflutter_whisper_plugin.so \
             android/src/main/jniLibs/{arm64-v8a,x86_64}/libflutter_whisper_plugin.so \
             {ios,macos}/flutter_whisper_ggml_native.xcframework/Info.plist \
-            assets/web/flutter_whisper.{js,wasm}; do
+            assets/web/flutter_whisper{,_webgpu}.{js,wasm}; do
             test -s "$file"
           done
           test ! -e whisper
@@ -416,7 +451,7 @@ jobs:
           dart pub publish --dry-run | tee ../pub-dry-run.txt
           for file in \
             flutter_whisper_plugin.dll flutter_whisper_plugin.lib libflutter_whisper_plugin.so \
-            libflutter_whisper_ggml_native.a flutter_whisper.wasm; do
+            libflutter_whisper_ggml_native.a flutter_whisper.wasm +            flutter_whisper_webgpu.js flutter_whisper_webgpu.wasm; do
             grep -F "$file" ../pub-dry-run.txt
           done
       - name: Archive package for publishing

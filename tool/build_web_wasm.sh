@@ -16,16 +16,23 @@ for command_name in emcmake cmake ninja; do
   fi
 done
 
-emcmake cmake \
-  -G Ninja \
-  -S "${plugin_root}/web" \
-  -B "${build_dir}" \
-  -DCMAKE_BUILD_TYPE="${configuration}" \
-  -DWHISPER_WASM_SINGLE_FILE=OFF
+build_variant() {
+  local name="$1" webgpu="$2"
+  local directory="${build_dir}/${name}"
+  emcmake cmake \
+    -G Ninja \
+    -S "${plugin_root}/web" \
+    -B "${directory}" \
+    -DCMAKE_BUILD_TYPE="${configuration}" \
+    -DFLUTTER_WHISPER_WEBGPU="${webgpu}"
 
-cmake --build "${build_dir}" --config "${configuration}" --parallel
+  cmake --build "${directory}" --config "${configuration}" --parallel
 
-install -m 0644 "${build_dir}/flutter_whisper.js" "${asset_dir}/flutter_whisper.js"
-install -m 0644 "${build_dir}/flutter_whisper.wasm" "${asset_dir}/flutter_whisper.wasm"
+  install -m 0644 "${directory}/${name}.js" "${asset_dir}/${name}.js"
+  install -m 0644 "${directory}/${name}.wasm" "${asset_dir}/${name}.wasm"
+}
+
+build_variant flutter_whisper OFF
+build_variant flutter_whisper_webgpu ON
 
 echo "WebAssembly artifacts copied to ${asset_dir}"

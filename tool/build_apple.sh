@@ -12,6 +12,7 @@ build_slice() {
   local directory="$build/$sdk-$architecture"
   cmake -S "$root/src" -B "$directory" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME="$system" \
+    -DFLUTTER_WHISPER_GPU_BACKEND="${FLUTTER_WHISPER_GPU_BACKEND:-METAL}" \
     -DCMAKE_OSX_SYSROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" \
     -DCMAKE_OSX_ARCHITECTURES="$architecture"

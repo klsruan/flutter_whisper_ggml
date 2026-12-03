@@ -1,6 +1,6 @@
-import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'audio_decoder.dart';
 import 'exceptions.dart';
 
 /// Decodes a RIFF/WAVE PCM stream and normalizes it for whisper.cpp.
@@ -103,21 +103,7 @@ Float32List decodeWavPcm(Uint8List bytes, {int targetSampleRate = 16000}) {
     mono[frame] = sample.clamp(-1.0, 1.0);
   }
 
-  if (sampleRate == targetSampleRate || mono.isEmpty) return mono;
-  final outputLength = math.max(
-    1,
-    (mono.length * targetSampleRate / sampleRate).round(),
-  );
-  final output = Float32List(outputLength);
-  final scale = sampleRate / targetSampleRate;
-  for (var index = 0; index < outputLength; index++) {
-    final source = index * scale;
-    final left = source.floor().clamp(0, mono.length - 1);
-    final right = math.min(left + 1, mono.length - 1);
-    final fraction = source - left;
-    output[index] = mono[left] + (mono[right] - mono[left]) * fraction;
-  }
-  return output;
+  return resampleMonoPcm(mono, sampleRate, targetSampleRate);
 }
 
 String _ascii(Uint8List bytes, int offset, int length) =>

@@ -28,7 +28,8 @@ void main() {
 
     expect(builder, contains('set -euo pipefail'));
     expect(builder, contains('emcmake cmake'));
-    expect(builder, contains('flutter_whisper.wasm'));
+    expect(builder, contains('build_variant flutter_whisper OFF'));
+    expect(builder, contains('build_variant flutter_whisper_webgpu ON'));
     expect(
       File('lib/src/web_whisper_backend.dart').readAsStringSync(),
       contains('assets/packages/flutter_whisper_ggml/assets/web'),

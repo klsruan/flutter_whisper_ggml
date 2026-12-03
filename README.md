@@ -5,7 +5,7 @@
 Cross-platform, offline speech recognition for Flutter powered by a bundled and
 pinned [`whisper.cpp`](https://github.com/ggml-org/whisper.cpp) v1.9.5 runtime.
 
-The plugin runs inference locally, accepts WAV audio, reports progress and live
+The plugin runs inference locally, accepts WAV and MP3 audio, reports progress and live
 segments, and exports timestamped results as text, JSON or SRT. Native platforms
 use Dart FFI; Web runs whisper.cpp in a Web Worker through WebAssembly.
 
@@ -42,14 +42,17 @@ Highlights:
 | --- | --- | --- | --- |
 | Windows x64 | Dart FFI | CPU in pub.dev builds | CI build and manual use |
 | Linux x64 | Dart FFI | CPU or Vulkan | CPU/Vulkan CI builds |
-| Android 24+ | Dart FFI/NDK | CPU/NEON, ARM64 and x86_64 | Release CI build |
-| iOS 13+ | Dart FFI/CocoaPods | CPU + Accelerate | Simulator and unsigned ARM64 CI builds |
-| macOS 10.15+ | Dart FFI/CocoaPods | CPU + Accelerate | Release CI build |
-| Web | Web Worker + WebAssembly | CPU SIMD/pthreads | CI build and manual use |
+| Android 24+ | Dart FFI/NDK | Vulkan or CPU/NEON, ARM64 and x86_64 | Release CI build |
+| iOS 13+ | Dart FFI/CocoaPods | Metal or CPU + Accelerate | Simulator and unsigned ARM64 builds in CI |
+| macOS 10.15+ | Dart FFI/CocoaPods | Metal or CPU + Accelerate | Release build in CI |
+| Web | Web Worker + WebAssembly | WebGPU or CPU SIMD/pthreads | Chrome integration test |
 
-iOS and macOS compile in CI but have not yet been validated on physical Apple
-hardware. Metal, Android Vulkan and WebGPU are not enabled. CUDA and Vulkan only
-appear in device enumeration when they were compiled into the native library.
+Metal is available on compatible GPUs from iOS 16.4 and macOS 13.3. Earlier
+supported OS versions use CPU. Available Metal GPUs appear in
+`FlutterWhisper.availableDevices`.
+Choose a device with `WhisperModelConfig.forDevice(device)`, or set
+`useGpu: false` to force CPU. The runtime uses CPU when Metal cannot
+initialize.
 
 ## Quick start
 
@@ -57,7 +60,7 @@ appear in device enumeration when they were compiled into the native library.
 
 ```yaml
 dependencies:
-  flutter_whisper_ggml: ^0.1.0
+  flutter_whisper_ggml: ^0.2.0
 ```
 
 ```dart
@@ -135,7 +138,11 @@ are serialized. Always call `dispose()` when the session is no longer needed.
 
 ## Audio input
 
-The plugin intentionally accepts WAV only. The most predictable input is:
+WAV and MP3 work on Android, iOS, Linux, macOS, Windows and Web. Native
+builds bundle dr_mp3 in the runtime. Web uses the browser's decoder. Both
+paths produce mono 16 kHz PCM for inference.
+[dr_mp3 source and license](https://github.com/mackron/dr_libs/tree/mp3-0.7.4)
+For WAV, the most predictable input is:
 
 - mono;
 - 16 kHz;
@@ -146,8 +153,8 @@ The Dart decoder also reads supported PCM/Float WAV variants, mixes multiple
 channels to mono and resamples to 16 kHz. Canonical PCM16 remains recommended
 because it removes ambiguity before inference.
 
-MP3, AAC, M4A, MP4 and other compressed containers are outside this package.
-Convert them in the application before calling `transcribeFile`. The full
+Convert AAC, M4A, MP4 and other unsupported formats in the application
+before calling `transcribeFile`. The full
 example demonstrates optional FFmpeg conversion without making FFmpeg a plugin
 dependency.
 
@@ -318,7 +325,7 @@ whisper.cancel();
 
 On native platforms, you can call `cancel()` immediately after starting a
 request on an idle session or from a progress or segment callback. A request
-cancelled during WAV preparation stops before inference. Once inference is
+cancelled during audio preparation stops before inference. Once inference is
 running, it stops at a whisper.cpp cancellation checkpoint. The cancelled
 future completes with `WhisperException` (code `-4`), and the session can
 transcribe another audio file. Disposing a session waits for its queued work.
@@ -329,6 +336,34 @@ Use `language: 'auto'` to detect the language and transcribe in a single call.
 English-only models always decode as English. You can enable, disable, or
 change the VAD model between transcriptions on the same loaded session.
 Each call builds its own speech regions and timestamp mapping.
+
+### Continuous PCM input
+
+Use `transcribeStream` with a stream of mono 16 kHz `Float32List` chunks.
+Chunks can have different sizes. The plugin groups samples into consecutive
+windows and emits one result per decoded window.
+
+```dart
+await for (final window in whisper.transcribeStream(
+  pcmStream,
+  window: const Duration(seconds: 5),
+)) {
+  print('${window.offset}: ${window.result.text}');
+}
+```
+
+Segment, token, and VAD timestamps are relative to the start of the stream.
+Closing the input flushes the last window. Calling `whisper.cancel()` cancels
+the active stream with error code `-4`. Cancelling the output subscription
+stops reading audio and requests cancellation of active inference.
+
+The app supplies decoded PCM. Words that straddle window boundaries can be
+split or missed because each window is decoded separately. Longer windows
+give the decoder more audio at the cost of higher latency.
+
+The browser example can also feed this stream from a live microphone. See
+the [example setup](example/README.md#live-microphone) for permissions and
+capture controls.
 
 ## Device and GPU selection
 
@@ -370,6 +405,33 @@ The Vulkan runtime requires the Vulkan loader and a compatible driver. Building
 it from source also requires the Vulkan development headers, SPIR-V tools and
 headers, and `glslc`.
 
+### iOS and macOS
+
+Maintainers build both Apple XCFrameworks with `bash tool/build_apple.sh`.
+The Metal kernels are embedded in the static archives, and CocoaPods links
+the required Apple frameworks. Set `FLUTTER_WHISPER_GPU_BACKEND=CPU` before
+running the build script to generate CPU-only XCFrameworks.
+
+### Android
+
+The packaged ARM64 and x86_64 libraries include both Vulkan and CPU. Vulkan
+requires Vulkan 1.2 and a GPU with the features required by GGML.
+Select an available GPU through `FlutterWhisper.availableDevices` with
+`WhisperModelConfig.forDevice(device)`, or use `useGpu: false` to force CPU.
+The app can still run on Android API 24 and later without a compatible GPU.
+
+Source builds use CPU by default. To build the Android Vulkan runtime from
+the repository on a Linux build host, install `glslc` and a host C/C++
+compiler, then run:
+
+```bash
+bash tool/setup_android_vulkan.sh "$PWD/build/android-vulkan-sdk"
+export FLUTTER_WHISPER_ANDROID_VULKAN_SDK="$PWD/build/android-vulkan-sdk"
+export FLUTTER_WHISPER_GPU_BACKEND=VULKAN
+cd example
+flutter build apk --release --target-platform android-arm64,android-x64
+```
+
 ## Output
 
 `WhisperResult` contains detected language, combined text, timestamped segments,
@@ -400,6 +462,12 @@ Applications do not copy these files into `web/`. A model may be an HTTP(S),
 Flutter asset or browser `blob:` URL. Browsers cannot read local paths such as
 `C:\models\ggml-small.bin`.
 
+In a browser that exposes WebGPU, choose **WebGPU** in the example or load a
+model with `WhisperModelConfig(useGpu: true)`. The worker checks for a GPU
+adapter with `shader-f16` and WebAssembly JavaScript Promise Integration
+(JSPI). If the check or GPU initialization fails, the worker
+loads the CPU WASM variant. Set `useGpu: false` to use CPU directly.
+
 The pthread runtime requires these production response headers:
 
 ```text
@@ -426,12 +494,21 @@ between one and four threads. The default value `0` keeps a single inference
 thread. Compare thread counts on your target devices before choosing a default
 for your app.
 
-The Web runtime supports `language`, `translate`, `initialPrompt`,
-`temperature`, `noContext`, `singleSegment`, and `tokenTimestamps`.
+The Web runtime supports greedy and beam-search decoding, prompts, temperature
+fallback, segment limits, token timestamps, and TinyDiarize. Beam search is
+available with `strategy: WhisperSamplingStrategy.beamSearch` and can increase
+latency. The microphone example uses greedy decoding.
 `language: 'auto'` detects the language and then transcribes the audio.
 English-only models transcribe as English.
 With `tokenTimestamps: true`, both the segment callback and the final result
 include token text, probability, and timestamps.
+
+Set `vad: WhisperVadConfig(modelPath: url)` to enable Silero VAD. Supply a
+separate Silero model as a same-origin asset, a URL that allows cross-origin
+fetches, or a browser file URL. A session loads the VAD model on first use and
+reuses it for subsequent windows. The result includes speech regions in
+`vadSegments`. VAD can save work when there are pauses, and can filter out
+quiet or very short utterances depending on its settings.
 
 Call `whisper.cancel()` while transcription is active to request cancellation
 at whisper.cpp's next abort check. The active future completes with a
@@ -452,7 +529,7 @@ To rebuild the package Web artifacts, activate Emscripten and run one of:
 bash tool/build_web_wasm.sh Release
 ```
 
-CI pins Emscripten `4.0.7` for reproducibility.
+CI pins Emscripten `7.0.0` and builds separate CPU and WebGPU artifacts.
 
 Run `bash tool/test_web_wasm.sh` from the repository to exercise the real
 runtime in Chrome. The test downloads and checks the hashes of a quantized
@@ -464,13 +541,16 @@ Flutter, Node.js 18 or later, and
 Chrome. It serves a release build with the same COOP and COEP headers as
 production.
 Set `CHROME_EXECUTABLE` if Chrome is installed under a different command.
+Set `WHISPER_TEST_WEBGPU=1` to require WebGPU on a machine with a compatible
+GPU. CI tests CPU fallback by blocking the WebGPU loader.
 
 ## Examples
 
 ### Minimal package example
 
 The local `example/` is an all-platform smoke application. It lets the user
-select one GGML `.bin` model and one WAV file without bundling either file.
+select one GGML `.bin` model and one WAV or MP3 file
+without bundling either file.
 
 ```bash
 cd example
@@ -500,7 +580,7 @@ package.
 | Model reports headers only | An upstream `for-tests-*` fixture was selected | Download a real model from the catalog |
 | SHA-256 verification failed | Incomplete, changed or intercepted download | Retry with `forceDownload: true`; do not use the partial file |
 | Android download has no network | `INTERNET` permission is absent | Add the manifest permission shown in Quick start |
-| WAV rejected | Unsupported/corrupt container or samples | Convert to mono 16 kHz PCM16 WAV |
+| WAV or MP3 rejected | Unsupported/corrupt container or samples | Convert to mono 16 kHz PCM16 WAV |
 | Repeated/hallucinated segments | Weak model, music/noise, clipping or unsuitable decoding settings | Improve the WAV, use a stronger multilingual model and tune thresholds/VAD |
 | Out of memory or browser tab crash | Model exceeds available RAM/GPU/WASM limits | Use a smaller or quantized model and select CPU if GPU memory is limited |
 
@@ -535,13 +615,13 @@ downloaded and verified by `tool/download_native_smoke_fixtures.sh`. The suite i
 `flutter test tool/native_whisper_smoke_test.dart`, with the packaged library
 directory on `LD_LIBRARY_PATH` for Linux or `PATH` for Windows.
 
+## Support
+
+For developer support, email [kleriston010@gmail.com](mailto:kleriston010@gmail.com).
+
 ## Known limitations
 
-- Native file decoding is WAV-only by design.
-- Web uses greedy sampling. Advanced settings such as beam search and VAD
-  remain available on native platforms.
-- Metal, Android Vulkan and WebGPU are not implemented.
-- The plugin does not provide microphone/live-stream capture.
+- Microphone capture is application-managed.
 - Downloads do not currently expose pause, resume or cancellation.
 - Apple platforms are CI-compiled but await physical-device validation.
 - Accuracy, speed and memory depend primarily on model, quantization, audio and

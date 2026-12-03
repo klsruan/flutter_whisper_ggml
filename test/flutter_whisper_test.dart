@@ -10,6 +10,8 @@ final class FakeBackend implements WhisperBackend {
   int cancelCalls = 0;
   int disposeCalls = 0;
   final completers = <Completer<WhisperResult>>[];
+  final sampleCounts = <int>[];
+  final segmentCallbacks = <void Function(WhisperSegment)?>[];
 
   @override
   Future<WhisperResult> transcribe(
@@ -19,6 +21,8 @@ final class FakeBackend implements WhisperBackend {
     void Function(WhisperSegment segment)? onSegment,
   }) {
     transcribeCalls++;
+    sampleCounts.add(samples.length);
+    segmentCallbacks.add(onSegment);
     final completer = Completer<WhisperResult>();
     completers.add(completer);
     return completer.future;
@@ -57,6 +61,50 @@ const result = WhisperResult(
 );
 
 void main() {
+  test(
+    'streams exact PCM windows, flushes the tail and shifts timestamps',
+    () async {
+      final backend = FakeBackend();
+      final whisper = FlutterWhisper.withBackend(backend);
+      final preview = <WhisperSegment>[];
+      final collected = whisper
+          .transcribeStream(
+            Stream.fromIterable([Float32List(1000), Float32List(2500)]),
+            window: const Duration(milliseconds: 100),
+            onSegment: preview.add,
+          )
+          .toList();
+      for (var i = 0; i < 3; i++) {
+        await Future<void>.delayed(Duration.zero);
+        backend.segmentCallbacks[i]!(result.segments.single);
+        expect(preview.last.start, Duration(milliseconds: i * 100));
+        expect(backend.completers[i].isCompleted, isFalse);
+        backend.completers[i].complete(result);
+      }
+      final windows = await collected;
+      expect(backend.sampleCounts, [1600, 1600, 300]);
+      expect(windows.last.duration, const Duration(microseconds: 18750));
+      expect(
+        windows.last.result.segments.single.start,
+        const Duration(milliseconds: 200),
+      );
+      await whisper.dispose();
+    },
+  );
+
+  test('cancel stops waiting for PCM and releases the session queue', () async {
+    final backend = FakeBackend();
+    final whisper = FlutterWhisper.withBackend(backend);
+    final input = StreamController<Float32List>();
+    final pending = whisper.transcribeStream(input.stream).toList();
+    final failure = expectLater(pending, throwsA(isA<WhisperException>()));
+    await Future<void>.delayed(Duration.zero);
+    whisper.cancel();
+    await failure;
+    expect(backend.transcribeCalls, 0);
+    await input.close();
+    await whisper.dispose();
+  });
   test('creates model configuration for CPU and GPU devices', () {
     const cpu = WhisperDevice(
       index: 0,

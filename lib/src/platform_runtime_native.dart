@@ -1,7 +1,7 @@
 import 'audio_decoder.dart';
 import 'flutter_whisper_native.dart';
 import 'models.dart';
-import 'native_wav_audio_decoder.dart';
+import 'native_audio_decoder.dart';
 import 'whisper_backend.dart';
 
 Future<WhisperBackend> loadBackend(
@@ -15,7 +15,7 @@ Future<WhisperBackend> loadBackend(
   return backend;
 }
 
-WhisperAudioDecoder createAudioDecoder() => NativeWavAudioDecoder();
+WhisperAudioDecoder createAudioDecoder() => NativeAudioDecoder();
 
 List<WhisperDevice> get availableDevices =>
     FlutterWhisperNative.availableDevices;

@@ -21,3 +21,5 @@ download https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6
   ggml-silero-v6.2.0.bin 2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987
 download https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.9.5/samples/jfk.wav \
   jfk.wav 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e
+download https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.9.5/samples/jfk.mp3 \
+  jfk.mp3 20d3323a2bcce6f25498b8911a397503a0a99fa92b6ba58d62788cb42b6e5459

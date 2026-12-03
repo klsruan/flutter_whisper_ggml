@@ -107,6 +107,7 @@ endif()
 
 # Any new source files that you add to the plugin should be added here.
 list(APPEND PLUGIN_SOURCES
+  "../src/mp3_decoder.cpp"
   "flutter_whisper_bridge.cpp"
   "flutter_whisper_plugin.cpp"
   "flutter_whisper_plugin.h"

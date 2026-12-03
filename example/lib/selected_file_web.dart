@@ -12,7 +12,7 @@ final class SelectedFile {
 
 Future<SelectedFile?> pickModelFile() => _pick('.bin');
 
-Future<SelectedFile?> pickWavFile() => _pick('.wav,audio/wav');
+Future<SelectedFile?> pickAudioFile() => _pick('.wav,.mp3,audio/wav,audio/mpeg');
 
 Future<SelectedFile?> _pick(String accept) {
   final completer = Completer<SelectedFile?>();

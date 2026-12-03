@@ -208,3 +208,17 @@ class WhisperResult {
 
   String get text => segments.map((segment) => segment.text).join();
 }
+
+/// A decoded PCM window. Segment and token times are relative to the stream.
+@immutable
+class WhisperStreamResult {
+  const WhisperStreamResult({
+    required this.offset,
+    required this.duration,
+    required this.result,
+  });
+
+  final Duration offset;
+  final Duration duration;
+  final WhisperResult result;
+}

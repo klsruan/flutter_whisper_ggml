@@ -8,7 +8,7 @@ final class SelectedFile {
 Future<SelectedFile?> pickModelFile() =>
     throw UnsupportedError('File selection is unavailable on this platform.');
 
-Future<SelectedFile?> pickWavFile() =>
+Future<SelectedFile?> pickAudioFile() =>
     throw UnsupportedError('File selection is unavailable on this platform.');
 
 void releaseSelectedFile(SelectedFile? file) {}

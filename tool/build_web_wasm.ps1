@@ -34,15 +34,19 @@ if (-not (Get-Command emcmake -ErrorAction SilentlyContinue)) {
   throw 'Emscripten is not active. Install emsdk and run emsdk_env.ps1.'
 }
 
-& emcmake cmake -G Ninja -S (Join-Path $pluginRoot 'web') -B $buildDir `
-  "-DCMAKE_BUILD_TYPE=$Configuration" `
-  "-DFLUTTER_WHISPER_CPP_DIR=$WhisperCppDir" `
-  -DWHISPER_WASM_SINGLE_FILE=OFF
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+foreach ($name in @('flutter_whisper', 'flutter_whisper_webgpu')) {
+  $directory = Join-Path $buildDir $name
+  $webgpu = if ($name -eq 'flutter_whisper_webgpu') { 'ON' } else { 'OFF' }
+  & emcmake cmake -G Ninja -S (Join-Path $pluginRoot 'web') -B $directory `
+    "-DCMAKE_BUILD_TYPE=$Configuration" `
+    "-DFLUTTER_WHISPER_CPP_DIR=$WhisperCppDir" `
+    "-DFLUTTER_WHISPER_WEBGPU=$webgpu"
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-& cmake --build $buildDir --config $Configuration --parallel
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  & cmake --build $directory --config $Configuration --parallel
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Copy-Item -Force (Join-Path $buildDir 'flutter_whisper.js') $assetDir
-Copy-Item -Force (Join-Path $buildDir 'flutter_whisper.wasm') $assetDir
+  Copy-Item -Force (Join-Path $directory "$name.js") $assetDir
+  Copy-Item -Force (Join-Path $directory "$name.wasm") $assetDir
+}
 Write-Output "WebAssembly artifacts copied to $assetDir"

@@ -9,7 +9,7 @@ final class SelectedFile {
 
 Future<SelectedFile?> pickModelFile() => _pick(['bin']);
 
-Future<SelectedFile?> pickWavFile() => _pick(['wav']);
+Future<SelectedFile?> pickAudioFile() => _pick(['wav', 'mp3']);
 
 Future<SelectedFile?> _pick(List<String> extensions) async {
   final result = await FilePicker.pickFiles(

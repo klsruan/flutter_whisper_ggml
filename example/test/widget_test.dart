@@ -19,7 +19,7 @@ void main() {
     expect(find.text('flutter_whisper_ggml'), findsOneWidget);
     expect(find.textContaining('Test CPU'), findsOneWidget);
     expect(find.text('Selecionar modelo GGML'), findsOneWidget);
-    expect(find.text('Selecionar áudio WAV'), findsOneWidget);
+    expect(find.text('Selecionar áudio (WAV ou MP3)'), findsOneWidget);
     expect(find.text('Transcrever'), findsOneWidget);
   });
 }

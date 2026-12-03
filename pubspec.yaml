@@ -1,6 +1,6 @@
 name: flutter_whisper_ggml
 description: Offline speech recognition for Flutter powered by whisper.cpp.
-version: 0.1.0
+version: 0.2.0
 repository: https://github.com/klsruan/flutter_whisper_ggml
 
 environment:
@@ -62,10 +62,7 @@ flutter:
     # -------------------
 
   assets:
-    - assets/web/flutter_whisper_worker.js
-    - assets/web/flutter_whisper.js
-    - assets/web/flutter_whisper.wasm
-    - assets/web/README.md
+    - assets/web/
   #
   # For details regarding assets in packages, see
   # https://flutter.dev/to/asset-from-package

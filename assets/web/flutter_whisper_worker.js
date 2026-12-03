@@ -2,6 +2,9 @@
 
 let moduleInstance = null;
 let context = 0;
+let usingWebGpu = false;
+let loadedVadUrl = null;
+const vadPath = '/whisper-vad.bin';
 
 function reply(id, body) {
   self.postMessage({ id, ...body });
@@ -40,20 +43,37 @@ async function downloadModel(id, url) {
   return bytes;
 }
 
-async function initialize(message) {
-  if (typeof createFlutterWhisperModule !== 'function') {
-    self.importScripts(message.moduleUrl);
-  }
-  if (typeof createFlutterWhisperModule !== 'function') {
+async function loadModule(url, useGpu) {
+  self.importScripts(url);
+  const factory = useGpu ? self.createFlutterWhisperWebGpuModule : self.createFlutterWhisperModule;
+  if (typeof factory !== 'function') {
     throw new Error('The Emscripten module factory was not found.');
   }
-  const moduleBase = new URL('.', message.moduleUrl).href;
-  moduleInstance = await createFlutterWhisperModule({
-    mainScriptUrlOrBlob: message.moduleUrl,
+  const moduleBase = new URL('.', url).href;
+  return factory({
+    mainScriptUrlOrBlob: url,
     locateFile: (file) => new URL(file, moduleBase).href,
     print: (text) => console.log(`[whisper.cpp] ${text}`),
     printErr: (text) => console.error(`[whisper.cpp] ${text}`),
   });
+}
+
+async function createContext(message, model, url, useGpu) {
+  moduleInstance = await loadModule(url, useGpu);
+  const modelPath = '/whisper-model.bin';
+  moduleInstance.FS.writeFile(modelPath, model);
+  try {
+    context = await moduleInstance.ccall('fw_web_create', 'number',
+      ['string', 'number', 'number', 'number'],
+      [modelPath, Number(useGpu), Number(Boolean(message.flashAttention)), message.gpuDevice || 0],
+      useGpu ? { async: true } : undefined);
+  } finally {
+    moduleInstance.FS.unlink(modelPath);
+  }
+  if (!context) throw new Error('whisper.cpp could not load the Web model.');
+}
+
+async function initialize(message) {
   const model = await downloadModel(message.id, message.modelUrl);
   if (model.byteLength < 1024 * 1024) {
     throw new Error(
@@ -68,25 +88,38 @@ async function initialize(message) {
   if (magic !== 0x67676d6c) {
     throw new Error('The selected file is not a valid GGML Whisper model.');
   }
-  const modelPath = '/whisper-model.bin';
-  moduleInstance.FS.writeFile(modelPath, model);
-  const create = moduleInstance.cwrap('fw_web_create', 'number', [
-    'string',
-    'number',
-    'number',
-    'number',
-  ]);
-  context = create(
-    modelPath,
-    message.useGpu ? 1 : 0,
-    message.flashAttention ? 1 : 0,
-    message.gpuDevice || 0,
-  );
-  if (!context) throw new Error('whisper.cpp could not load the Web model.');
+  if (message.useGpu && message.webGpuModuleUrl && navigator.gpu &&
+      typeof WebAssembly.promising === 'function' &&
+      typeof WebAssembly.Suspending === 'function') {
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (adapter?.features.has('shader-f16')) {
+        await createContext(message, model, message.webGpuModuleUrl, true);
+        usingWebGpu = Boolean(moduleInstance._fw_web_uses_gpu(context));
+        if (usingWebGpu) return;
+        await moduleInstance.ccall('fw_web_destroy', null, ['number'], [context], { async: true });
+      }
+    } catch (error) {
+      console.warn('[whisper.cpp] WebGPU initialization failed:', error);
+    }
+  }
+  await createContext(message, model, message.moduleUrl, false);
 }
 
-function transcribe(message) {
+async function transcribe(message) {
   if (!moduleInstance || !context) throw new Error('WASM model is not loaded.');
+  const config = message.config || {};
+  const vad = config.vad;
+  const cancelView = new Int32Array(message.cancelBuffer);
+  const reloadVad = Boolean(vad && vad.url !== loadedVadUrl);
+  if (reloadVad) {
+    const response = await fetch(vad.url);
+    if (!response.ok) throw new Error(`VAD model download failed (${response.status}).`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (Atomics.load(cancelView, 0)) throw new Error('Transcription cancelled.');
+    loadedVadUrl = null;
+    moduleInstance.FS.writeFile(vadPath, bytes);
+  }
   const samples = message.samples instanceof Float32Array
     ? message.samples
     : new Float32Array(message.samples);
@@ -100,7 +133,7 @@ function transcribe(message) {
       );
     }
     moduleInstance.HEAPF32.set(samples, pointer >> 2);
-    moduleInstance.fwCancelView = new Int32Array(message.cancelBuffer);
+    moduleInstance.fwCancelView = cancelView;
     moduleInstance.fwOnProgress = (progress) => {
       reply(message.id, { event: 'progress', progress });
     };
@@ -108,7 +141,7 @@ function transcribe(message) {
       reply(message.id, { event: 'segment', segment });
     };
     reply(message.id, { event: 'progress', progress: 0 });
-    const run = moduleInstance.cwrap('fw_web_transcribe', 'string', [
+    const argTypes = [
       'number',
       'number',
       'number',
@@ -120,9 +153,14 @@ function transcribe(message) {
       'number',
       'number',
       'number',
-    ]);
-    const config = message.config || {};
-    const result = run(
+      ...Array(4).fill('number'),
+      'string',
+      ...Array(7).fill('number'),
+      ...Array(7).fill('number'),
+      'string',
+      ...Array(4).fill('number'),
+    ];
+    const result = await moduleInstance.ccall('fw_web_transcribe_v2', 'string', argTypes, [
       context,
       pointer,
       samples.length,
@@ -134,13 +172,38 @@ function transcribe(message) {
       config.tokenTimestamps ? 1 : 0,
       config.noContext ? 1 : 0,
       config.singleSegment ? 1 : 0,
-    );
+      config.beamSearch ? 1 : 0,
+      config.beamSize,
+      config.beamPatience,
+      config.bestOf,
+      vad ? vadPath : null,
+      reloadVad ? 1 : 0,
+      vad?.threshold ?? 0.5,
+      vad?.minSpeechMs ?? 250,
+      vad?.minSilenceMs ?? 100,
+      vad?.maxSpeechSeconds ?? 30,
+      vad?.paddingMs ?? 30,
+      vad?.samplesOverlap ?? 0.1,
+      config.offsetMs,
+      config.durationMs,
+      config.maxSegmentLength,
+      config.splitOnWord ? 1 : 0,
+      config.maxTokens,
+      config.audioContext,
+      config.tinyDiarize ? 1 : 0,
+      config.suppressRegex ?? null,
+      config.temperatureIncrement,
+      config.entropyThreshold,
+      config.logProbabilityThreshold,
+      config.noSpeechThreshold,
+    ], usingWebGpu ? { async: true } : undefined);
     if (Atomics.load(moduleInstance.fwCancelView, 0)) {
       throw new Error('Transcription cancelled.');
     }
     if (!result) throw new Error('whisper.cpp returned an empty WASM result.');
     const parsed = JSON.parse(result);
     if (parsed.error) throw new Error(parsed.error);
+    if (reloadVad) loadedVadUrl = vad.url;
     reply(message.id, { event: 'progress', progress: 100 });
     return result;
   } finally {
@@ -157,10 +220,10 @@ self.onmessage = async ({ data: message }) => {
     switch (message.command) {
       case 'init':
         await initialize(message);
-        reply(id, { ok: true });
+        reply(id, { ok: true, usingWebGpu });
         break;
       case 'transcribe':
-        reply(id, { ok: true, result: transcribe(message) });
+        reply(id, { ok: true, result: await transcribe(message) });
         break;
       default:
         throw new Error(`Unknown worker command: ${message.command}`);

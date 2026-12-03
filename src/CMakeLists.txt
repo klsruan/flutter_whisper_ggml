@@ -20,31 +20,41 @@ set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
-set(GGML_METAL OFF CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 set(GGML_CUDA OFF CACHE BOOL "" FORCE)
 
-set(FLUTTER_WHISPER_GPU_BACKEND "CPU" CACHE STRING
-    "Native GPU backend: CPU or VULKAN")
-if(NOT ANDROID AND DEFINED ENV{FLUTTER_WHISPER_GPU_BACKEND})
+set(_fw_default_backend CPU)
+if(APPLE)
+  set(_fw_default_backend METAL)
+endif()
+set(FLUTTER_WHISPER_GPU_BACKEND "${_fw_default_backend}" CACHE STRING
+    "Native backend: CPU, METAL (Apple) or VULKAN (Android and Linux)")
+if(DEFINED ENV{FLUTTER_WHISPER_GPU_BACKEND})
   string(TOUPPER "$ENV{FLUTTER_WHISPER_GPU_BACKEND}" _FW_GPU_BACKEND_ENV)
   set(FLUTTER_WHISPER_GPU_BACKEND "${_FW_GPU_BACKEND_ENV}" CACHE STRING
-      "Linux GPU backend: CPU or VULKAN" FORCE)
+      "Native backend: CPU, METAL (Apple) or VULKAN (Android and Linux)" FORCE)
 endif()
-set_property(CACHE FLUTTER_WHISPER_GPU_BACKEND PROPERTY STRINGS CPU VULKAN)
+set_property(CACHE FLUTTER_WHISPER_GPU_BACKEND PROPERTY STRINGS CPU METAL VULKAN)
 
-if(ANDROID)
-  # CPU/NEON is the portable Android baseline. Vulkan can be added later with
-  # host shader generation and device-specific validation.
-  set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
-elseif(FLUTTER_WHISPER_GPU_BACKEND STREQUAL "VULKAN")
-  set(GGML_VULKAN ON CACHE BOOL "" FORCE)
-elseif(FLUTTER_WHISPER_GPU_BACKEND STREQUAL "CPU")
-  set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
-else()
+set(_fw_metal OFF)
+set(_fw_vulkan OFF)
+if(APPLE AND FLUTTER_WHISPER_GPU_BACKEND STREQUAL "METAL")
+  set(_fw_metal ON)
+  enable_language(OBJC ASM)
+  # Embed the kernels in the static archive carried by the XCFramework.
+  set(GGML_METAL_EMBED_LIBRARY ON CACHE BOOL "" FORCE)
+elseif((ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+       AND FLUTTER_WHISPER_GPU_BACKEND STREQUAL "VULKAN")
+  set(_fw_vulkan ON)
+  if(ANDROID)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/WhisperAndroidVulkan.cmake")
+  endif()
+elseif(NOT FLUTTER_WHISPER_GPU_BACKEND STREQUAL "CPU")
   message(FATAL_ERROR
-    "Invalid FLUTTER_WHISPER_GPU_BACKEND=${FLUTTER_WHISPER_GPU_BACKEND}. Use CPU or VULKAN.")
+    "Backend ${FLUTTER_WHISPER_GPU_BACKEND} is not supported on ${CMAKE_SYSTEM_NAME}.")
 endif()
+set(GGML_METAL "${_fw_metal}" CACHE BOOL "" FORCE)
+set(GGML_VULKAN "${_fw_vulkan}" CACHE BOOL "" FORCE)
 
 message(STATUS "flutter_whisper source: ${FLUTTER_WHISPER_CPP_DIR}")
 message(STATUS "flutter_whisper target: ${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}")
@@ -55,6 +65,12 @@ add_subdirectory(
   "${CMAKE_CURRENT_BINARY_DIR}/whisper_cpp"
   EXCLUDE_FROM_ALL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/WhisperNativeVad.cmake")
+if(_fw_metal)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/WhisperMetal.cmake")
+endif()
+if(ANDROID AND _fw_vulkan)
+  fw_guard_android_vulkan_loader()
+endif()
 
 if(APPLE)
   set(_fw_library_type STATIC)
@@ -62,6 +78,7 @@ else()
   set(_fw_library_type SHARED)
 endif()
 add_library(flutter_whisper_plugin ${_fw_library_type}
+  mp3_decoder.cpp
   "${FLUTTER_WHISPER_ROOT}/windows/flutter_whisper_bridge.cpp")
 
 target_include_directories(flutter_whisper_plugin PRIVATE

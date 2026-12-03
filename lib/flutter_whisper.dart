@@ -39,6 +39,7 @@ class FlutterWhisper {
   bool _disposed = false;
   bool _cancelRequested = false;
   Future<void>? _queue;
+  void Function()? _stopStream;
 
   /// Loads a GGML Whisper model from [modelPath].
   static Future<FlutterWhisper> load({
@@ -93,10 +94,9 @@ class FlutterWhisper {
   /// Lists the devices compiled into and detected by the native GGML runtime.
   static List<WhisperDevice> get availableDevices => runtime.availableDevices;
 
-  /// Decodes a WAV file and transcribes it.
+  /// Decodes and transcribes a WAV or MP3 file.
   ///
-  /// For the most predictable input, use mono 16 kHz PCM16 WAV. Media
-  /// conversion intentionally belongs to the application, not this package.
+  /// For consistent input across platforms, use mono 16 kHz PCM16 WAV.
   Future<WhisperResult> transcribeFile(
     String inputPath, {
     WhisperTranscribeConfig config = const WhisperTranscribeConfig(),
@@ -131,16 +131,139 @@ class FlutterWhisper {
     ),
   );
 
-  Future<WhisperResult> _enqueue(Future<WhisperResult> Function() operation) {
+  /// Transcribes a stream of mono 16 kHz PCM in consecutive windows.
+  ///
+  /// Closing the input flushes the last window. Cancelling the subscription
+  /// stops the input and any active inference. Offset and duration options
+  /// apply to individual files and cannot be used here.
+  /// [onSegment] previews decoded segments before their window is finalized.
+  Stream<WhisperStreamResult> transcribeStream(
+    Stream<Float32List> audio, {
+    Duration window = const Duration(seconds: 5),
+    WhisperTranscribeConfig config = const WhisperTranscribeConfig(),
+    void Function(WhisperSegment segment)? onSegment,
+  }) {
+    if (window < const Duration(milliseconds: 100) ||
+        window > const Duration(seconds: 30)) {
+      throw ArgumentError.value(window, 'window', 'Use 100 ms to 30 seconds.');
+    }
+    if (config.offset != Duration.zero || config.duration != null) {
+      throw ArgumentError(
+        'Stream transcription does not accept offset or duration.',
+      );
+    }
+    final capacity = window.inMicroseconds * 16000 ~/ 1000000;
+    StreamIterator<Float32List>? input;
+    var stopped = false;
+    var subscriberCancelled = false;
+    Completer<void>? paused;
+    late final StreamController<WhisperStreamResult> output;
+    void stop() {
+      stopped = true;
+      paused?.complete();
+      paused = null;
+      final active = input;
+      if (active != null) unawaited(active.cancel().catchError((Object _) {}));
+      _native.cancel();
+    }
+
+    Future<void> run() async {
+      try {
+        await _enqueue<void>(() async {
+          if (stopped) return;
+          final iterator = StreamIterator(audio);
+          input = iterator;
+          _stopStream = stop;
+          final buffer = Float32List(capacity);
+          var length = 0;
+          var consumed = 0;
+          Future<void> decodeWindow() async {
+            final offset = _sampleTime(consumed);
+            final result = await _native.transcribe(
+              Float32List.sublistView(buffer, 0, length),
+              config,
+              onSegment: onSegment == null
+                  ? null
+                  : (segment) {
+                      if (!stopped) onSegment(_shiftSegment(segment, offset));
+                    },
+            );
+            if (!stopped) {
+              output.add(
+                WhisperStreamResult(
+                  offset: offset,
+                  duration: _sampleTime(length),
+                  result: _shiftResult(result, offset),
+                ),
+              );
+            }
+            consumed += length;
+            length = 0;
+          }
+
+          try {
+            while (!stopped && await iterator.moveNext()) {
+              final chunk = iterator.current;
+              var start = 0;
+              while (!stopped && start < chunk.length) {
+                await paused?.future;
+                if (stopped) break;
+                final end = (start + capacity - length).clamp(
+                  start,
+                  chunk.length,
+                );
+                buffer.setRange(length, length + end - start, chunk, start);
+                length += end - start;
+                start = end;
+                if (length == capacity) await decodeWindow();
+              }
+            }
+            await paused?.future;
+            if (!stopped && length > 0) await decodeWindow();
+          } finally {
+            _stopStream = null;
+            input = null;
+            await iterator.cancel();
+          }
+        });
+      } catch (error, stack) {
+        if (!stopped) output.addError(error, stack);
+      } finally {
+        if (stopped && !subscriberCancelled && !_disposed) {
+          output.addError(
+            const WhisperException('Transcription cancelled.', code: -4),
+          );
+        }
+        unawaited(output.close());
+      }
+    }
+
+    output = StreamController(
+      onListen: () => unawaited(run()),
+      onPause: () => paused = Completer<void>(),
+      onResume: () {
+        paused?.complete();
+        paused = null;
+      },
+      onCancel: () {
+        subscriberCancelled = true;
+        if (input != null) stop();
+        stopped = true;
+      },
+    );
+    return output.stream;
+  }
+
+  Future<T> _enqueue<T>(Future<T> Function() operation) {
     _ensureActive();
     final previous = _queue;
-    final result = Completer<WhisperResult>();
+    final result = Completer<T>();
     final done = result.future.then<void>((_) {}, onError: (_) {});
     _queue = done;
 
     void run() {
       result.complete(
-        Future<WhisperResult>.sync(() {
+        Future<T>.sync(() {
           _ensureActive();
           _cancelRequested = false;
           return operation();
@@ -164,13 +287,19 @@ class FlutterWhisper {
     _ensureActive();
     _cancelRequested = true;
     unawaited(_audioDecoder.cancel());
-    _native.cancel();
+    final stopStream = _stopStream;
+    if (stopStream != null) {
+      stopStream();
+    } else {
+      _native.cancel();
+    }
   }
 
   /// Releases the native context after queued work completes.
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _stopStream?.call();
     await _queue;
     _native.dispose();
   }
@@ -181,3 +310,41 @@ class FlutterWhisper {
     }
   }
 }
+
+Duration _sampleTime(int samples) =>
+    Duration(microseconds: samples * 1000000 ~/ 16000);
+
+WhisperResult _shiftResult(WhisperResult result, Duration offset) =>
+    WhisperResult(
+      language: result.language,
+      timings: result.timings,
+      segments: [
+        for (final segment in result.segments) _shiftSegment(segment, offset),
+      ],
+      vadSegments: [
+        for (final segment in result.vadSegments)
+          WhisperVadSegment(
+            start: segment.start + offset,
+            end: segment.end + offset,
+          ),
+      ],
+    );
+
+WhisperSegment _shiftSegment(WhisperSegment segment, Duration offset) =>
+    WhisperSegment(
+      text: segment.text,
+      start: segment.start + offset,
+      end: segment.end + offset,
+      speakerTurnNext: segment.speakerTurnNext,
+      noSpeechProbability: segment.noSpeechProbability,
+      tokens: [
+        for (final token in segment.tokens)
+          WhisperToken(
+            id: token.id,
+            text: token.text,
+            probability: token.probability,
+            start: token.start + offset,
+            end: token.end + offset,
+          ),
+      ],
+    );
