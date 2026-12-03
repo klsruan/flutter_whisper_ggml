@@ -2,22 +2,14 @@
 
 [![CI](https://github.com/klsruan/flutter_whisper_ggml/actions/workflows/ci.yml/badge.svg)](https://github.com/klsruan/flutter_whisper_ggml/actions/workflows/ci.yml)
 
-Cross-platform, offline speech recognition for Flutter powered by a bundled and
-pinned [`whisper.cpp`](https://github.com/ggml-org/whisper.cpp) v1.9.5 runtime.
+On-device speech recognition for Flutter on Android, iOS, Linux, macOS, Web,
+and Windows. Transcribe WAV, MP3, or a stream of PCM samples using the bundled
+whisper.cpp v1.9.5 runtime. [whisper.cpp project](https://github.com/ggml-org/whisper.cpp)
 
-The plugin runs inference locally, accepts WAV and MP3 audio, reports progress and live
-segments, and exports timestamped results as text, JSON or SRT. Native platforms
-use Dart FFI; Web runs whisper.cpp in a Web Worker through WebAssembly.
-
-Highlights:
-
-- Android, iOS, Linux, macOS, Web and Windows support;
-- automatic download and verified cache for 34 official GGML models;
-- manual model paths, application assets, HTTP URLs and browser file selection;
-- CPU plus optional CUDA/Vulkan acceleration on supported desktop builds;
-- language detection, translation, greedy/beam decoding, prompts, timestamps,
-  VAD controls, cancellation and live segments;
-- no FFmpeg or model binaries bundled into the package.
+- Receive live segments and export timestamped results as text, JSON, or SRT.
+- Download and verify GGML models automatically, or load a model you provide.
+- Use Metal, Vulkan, or WebGPU on compatible devices.
+- Configure language detection, translation, beam search, and voice activity detection.
 
 > The package is in beta. The public API may change before `1.0.0`.
 
@@ -33,19 +25,19 @@ Highlights:
 - [WebAssembly](#webassembly)
 - [Examples](#examples)
 - [Troubleshooting](#troubleshooting)
-- [Build and validation](#build-and-validation)
+- [Support](#support)
 - [Known limitations](#known-limitations)
 
 ## Platform support
 
-| Platform | Runtime | Acceleration | Current validation |
-| --- | --- | --- | --- |
-| Windows x64 | Dart FFI | CPU in pub.dev builds | CI build and manual use |
-| Linux x64 | Dart FFI | CPU or Vulkan | CPU/Vulkan CI builds |
-| Android 24+ | Dart FFI/NDK | Vulkan or CPU/NEON, ARM64 and x86_64 | Release CI build |
-| iOS 13+ | Dart FFI/CocoaPods | Metal or CPU + Accelerate | Simulator and unsigned ARM64 builds in CI |
-| macOS 10.15+ | Dart FFI/CocoaPods | Metal or CPU + Accelerate | Release build in CI |
-| Web | Web Worker + WebAssembly | WebGPU or CPU SIMD/pthreads | Chrome integration test |
+| Platform | Packaged runtime |
+| --- | --- |
+| Android API 24+ · ARM64 and x86_64 | CPU/NEON or Vulkan 1.2 on compatible devices |
+| iOS 13+ | CPU with Accelerate or Metal from iOS 16.4 |
+| Linux x64 | CPU or Vulkan |
+| macOS 10.15+ · ARM64 and x64 | CPU with Accelerate or Metal from macOS 13.3 |
+| Web | CPU with WebAssembly SIMD and threads, or WebGPU on compatible browsers |
+| Windows x64 | CPU |
 
 Metal is available on compatible GPUs from iOS 16.4 and macOS 13.3. Earlier
 supported OS versions use CPU. Available Metal GPUs appear in
@@ -58,62 +50,48 @@ initialize.
 
 ### 1. Install
 
-```yaml
-dependencies:
-  flutter_whisper_ggml: ^0.2.0
+```sh
+flutter pub add flutter_whisper_ggml
 ```
 
-```dart
-import 'package:flutter_whisper_ggml/flutter_whisper.dart';
-```
+The package ships precompiled runtimes. The first transcription requires a
+GGML model, which the example below downloads and caches.
 
-The package already contains whisper.cpp. Consumers do not need a separate
-source checkout or system installation.
+### 2. Configure your platform
 
-### 2. Allow automatic downloads on Android
-
-Only applications that call `FlutterWhisper.loadModel` or
-`WhisperModelManager.prepare` need network access. Add this outside the
-`<application>` element in `android/app/src/main/AndroidManifest.xml`:
+On **Android**, apps that download models need the following permission as a
+direct child of `<manifest>` in `android/app/src/main/AndroidManifest.xml`.
 
 ```xml
 <uses-permission android:name="android.permission.INTERNET" />
 ```
 
-Applications that provide a local model can omit this permission.
+On **Web**, configure cross-origin isolation before loading a model. See the
+[response headers and local Chrome command](#webassembly).
 
 ### 3. Download, load and transcribe
 
 ```dart
-final whisper = await FlutterWhisper.loadModel(
-  model: WhisperModels.smallQ5_1,
-  config: const WhisperModelConfig(useGpu: false),
-  onDownloadProgress: (progress) {
-    print('download: ${progress.percent}%');
-  },
-  onModelProgress: (progress) {
-    print('model: $progress%');
-  },
-);
+import 'package:flutter_whisper_ggml/flutter_whisper.dart';
 
-try {
-  final result = await whisper.transcribeFile(
-    '/path/to/speech.wav',
-    config: const WhisperTranscribeConfig(
-      language: 'pt',
-      threads: 4,
-    ),
-    onProgress: (progress) => print('inference: $progress%'),
-    onSegment: (segment) => print(segment.text),
+Future<String> transcribeAudio(String audioPathOrUrl) async {
+  final whisper = await FlutterWhisper.loadModel(
+    model: WhisperModels.tinyQ5_1,
+    config: const WhisperModelConfig(useGpu: false),
+    onDownloadProgress: (progress) => print('Download ${progress.percent}%'),
   );
-
-  print(result.text);
-  print(result.toSrt());
-  print(result.toJsonString());
-} finally {
-  await whisper.dispose();
+  try {
+    final result = await whisper.transcribeFile(audioPathOrUrl);
+    return result.text;
+  } finally {
+    await whisper.dispose();
+  }
 }
 ```
+
+Pass the path to a WAV or MP3 file on native platforms. On Web, pass an asset
+URL, a browser `blob:` URL, or an HTTP(S) URL that allows your app's origin.
+The quantized multilingual Tiny model downloads about 31 MiB.
 
 The first `loadModel` call downloads and verifies the model. Later calls can
 reuse it from disk on native platforms or from browser Cache Storage on Web.
@@ -406,15 +384,11 @@ final whisper = await FlutterWhisper.load(
 );
 ```
 
-CPU is the safest fallback when a model does not fit in GPU memory. Web device
-enumeration currently exposes only the WebAssembly CPU runtime.
+Use CPU if the model exceeds GPU memory. The Web device list offers WebGPU when the browser exposes the API. The worker checks compatibility when loading the model.
 
 ### Windows backend
 
-The pub.dev package includes the x64 CPU runtime. Maintainers building from
-the repository can select CPU, CUDA, or Vulkan with
-`FLUTTER_WHISPER_GPU_BACKEND`. CUDA requires the CUDA Toolkit. Vulkan requires
-its SDK and shader compiler for source builds.
+The pub.dev package bundles the x64 CPU runtime on Windows.
 
 ### Linux backend
 
@@ -425,16 +399,7 @@ default. To bundle the Vulkan runtime in your application:
 FLUTTER_WHISPER_GPU_BACKEND=VULKAN flutter build linux --release
 ```
 
-The Vulkan runtime requires the Vulkan loader and a compatible driver. Building
-it from source also requires the Vulkan development headers, SPIR-V tools and
-headers, and `glslc`.
-
-### iOS and macOS
-
-Maintainers build both Apple XCFrameworks with `bash tool/build_apple.sh`.
-The Metal kernels are embedded in the static archives, and CocoaPods links
-the required Apple frameworks. Set `FLUTTER_WHISPER_GPU_BACKEND=CPU` before
-running the build script to generate CPU-only XCFrameworks.
+The Vulkan runtime requires the Vulkan loader and a compatible driver.
 
 ### Android
 
@@ -443,18 +408,6 @@ requires Vulkan 1.2 and a GPU with the features required by GGML.
 Select an available GPU through `FlutterWhisper.availableDevices` with
 `WhisperModelConfig.forDevice(device)`, or use `useGpu: false` to force CPU.
 The app can still run on Android API 24 and later without a compatible GPU.
-
-Source builds use CPU by default. To build the Android Vulkan runtime from
-the repository on a Linux build host, install `glslc` and a host C/C++
-compiler, then run:
-
-```bash
-bash tool/setup_android_vulkan.sh "$PWD/build/android-vulkan-sdk"
-export FLUTTER_WHISPER_ANDROID_VULKAN_SDK="$PWD/build/android-vulkan-sdk"
-export FLUTTER_WHISPER_GPU_BACKEND=VULKAN
-cd example
-flutter build apk --release --target-platform android-arm64,android-x64
-```
 
 ## Output
 
@@ -541,33 +494,6 @@ model can be reused for a subsequent call. The Dart page and Web Worker
 share a cancellation flag, so the request can reach the inference code while
 the Worker is busy. The flag and the runtime require cross-origin isolation.
 
-### Rebuilding and testing WebAssembly
-
-To rebuild the package Web artifacts, activate Emscripten and run one of:
-
-```powershell
-.\tool\build_web_wasm.ps1 -Configuration Release
-```
-
-```bash
-bash tool/build_web_wasm.sh Release
-```
-
-CI pins Emscripten `7.0.0` and builds separate CPU and WebGPU artifacts.
-
-Run `bash tool/test_web_wasm.sh` from the repository to exercise the real
-runtime in Chrome. The test downloads and checks the hashes of a quantized
-Tiny English model and a short WAV before serving them locally. It verifies
-text, timestamps, token metadata, progress, and cancellation during inference.
-It also tests model reuse after reload with the model server blocked, corrupt
-entries, forced refresh, cache clearing, and quota fallback. The script needs
-Flutter, Node.js 18 or later, and
-Chrome. It serves a release build with the same COOP and COEP headers as
-production.
-Set `CHROME_EXECUTABLE` if Chrome is installed under a different command.
-Set `WHISPER_TEST_WEBGPU=1` to require WebGPU on a machine with a compatible
-GPU. CI tests CPU fallback by blocking the WebGPU loader.
-
 ## Examples
 
 ### Minimal package example
@@ -579,10 +505,12 @@ without bundling either file.
 ```bash
 cd example
 flutter pub get
-flutter run -d windows   # linux, macos, android, ios or chrome also work
+flutter run -d windows
 ```
 
-On Web, selected files become temporary `blob:` URLs.
+For Chrome, use the [WebAssembly setup](#webassembly) to start the example
+with the required headers. The browser opens selected files through temporary
+`blob:` URLs.
 
 ### Full showcase
 
@@ -598,8 +526,8 @@ package.
 | Symptom | Likely cause | Action |
 | --- | --- | --- |
 | `Failed to fetch` on Web | Local filesystem path, CORS or missing isolation headers | Select files in the browser, use an allowed URL and verify COOP/COEP |
-| Web Worker failed to load | Missing/stale generated Web assets | Run the Emscripten build script and rebuild the Flutter app |
-| Only CPU appears | GPU backend was not compiled or its SDK/runtime is unavailable | Rebuild with CUDA/Vulkan and verify the driver/toolkit |
+| Web Worker failed to load | Missing or stale Web assets | Rebuild the Flutter app and redeploy the complete Web bundle |
+| Only CPU appears | The current runtime or device does not provide GPU acceleration | Check the platform support table and the requirements for your backend |
 | `bad magic` | File is not a GGML Whisper model | Select an official `ggml-*.bin` file |
 | Model reports headers only | An upstream `for-tests-*` fixture was selected | Download a real model from the catalog |
 | SHA-256 verification failed | Incomplete, changed or intercepted download | Retry with `forceDownload: true`; do not use the partial file |
@@ -607,37 +535,6 @@ package.
 | WAV or MP3 rejected | Unsupported/corrupt container or samples | Convert to mono 16 kHz PCM16 WAV |
 | Repeated/hallucinated segments | Weak model, music/noise, clipping or unsuitable decoding settings | Improve the WAV, use a stronger multilingual model and tune thresholds/VAD |
 | Out of memory or browser tab crash | Model exceeds available RAM/GPU/WASM limits | Use a smaller or quantized model and select CPU if GPU memory is limited |
-
-## Build and validation
-
-The pub.dev package includes precompiled whisper.cpp runtimes for Android
-(ARM64 and x64, with 16 KiB page support), Linux x64, Windows x64, iOS
-(ARM64 devices and ARM64/x64 simulators), macOS (ARM64 and x64), and Web.
-Flutter bundles these binaries as part of the application build.
-
-Local builds from the repository use Git to fetch the official whisper.cpp
-v1.9.5 tag on first configure and cache the checkout in the build directory.
-Set `FLUTTER_WHISPER_CPP_DIR` to use an existing checkout.
-
-Run `bash tool/build_apple.sh` before building the iOS or macOS example.
-To regenerate browser assets, activate Emscripten and run
-`bash tool/build_web_wasm.sh Release` or `tool/build_web_wasm.ps1`.
-
-`.github/workflows/ci.yml` clones the pinned Whisper tag on GitHub, compiles
-each platform, builds the example, and validates the assembled package via
-`dart pub publish --dry-run`. The package job uploads the archive as
-`flutter_whisper_ggml-pub-package`. Download and extract that artifact outside
-the repository, then run `dart pub get` and `dart pub publish` in the
-extracted directory when releasing a new version.
-
-The Linux CPU and Windows CI jobs also test their packaged libraries against
-real audio. They exercise automatic language detection with multilingual and
-English-only models, compare token and segment timestamps after turning VAD off,
-and check silence and VAD model switching. They also cancel before inference
-starts and from a live segment, then reuse the same session. Fixtures are
-downloaded and verified by `tool/download_native_smoke_fixtures.sh`. The suite is
-`flutter test tool/native_whisper_smoke_test.dart`, with the packaged library
-directory on `LD_LIBRARY_PATH` for Linux or `PATH` for Windows.
 
 ## Support
 

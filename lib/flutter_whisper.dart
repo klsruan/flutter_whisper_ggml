@@ -1,3 +1,7 @@
+/// On-device speech recognition for Flutter using whisper.cpp.
+///
+/// Use [FlutterWhisper.loadModel] to download and cache a catalog model,
+/// or [FlutterWhisper.load] to open a model you already have.
 library;
 
 import 'dart:async';

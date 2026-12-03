@@ -3,7 +3,10 @@ import 'dart:typed_data';
 
 /// Converts audio input into the PCM format required by whisper.cpp.
 abstract interface class WhisperAudioDecoder {
+  /// Reads [inputPath] and returns normalized mono PCM samples at 16 kHz.
   Future<Float32List> decode(String inputPath);
+
+  /// Requests cancellation of the current audio preparation.
   Future<void> cancel();
 }
 

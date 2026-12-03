@@ -1,11 +1,21 @@
 import 'package:flutter/foundation.dart';
 
-enum WhisperSamplingStrategy { greedy, beamSearch }
+/// Strategy used to select tokens during decoding.
+enum WhisperSamplingStrategy {
+  /// Selects tokens using greedy sampling.
+  greedy,
 
+  /// Keeps several candidate sequences during decoding.
+  beamSearch,
+}
+
+/// Type of compute device reported by the runtime.
 enum WhisperDeviceType { cpu, gpu, integratedGpu, accelerator, meta, unknown }
 
+/// A compute device reported by the platform runtime.
 @immutable
 class WhisperDevice {
+  /// Creates a description of a compute device.
   const WhisperDevice({
     required this.index,
     required this.gpuIndex,
@@ -16,14 +26,28 @@ class WhisperDevice {
     required this.totalMemory,
   });
 
+  /// Index in the runtime's device list.
   final int index;
+
+  /// Index in the GPU device list, when applicable.
   final int? gpuIndex;
+
+  /// Short device name reported by the backend.
   final String name;
+
+  /// Human-readable description reported by the backend.
   final String description;
+
+  /// Compute device category.
   final WhisperDeviceType type;
+
+  /// Available device memory in bytes, or zero if unavailable.
   final int freeMemory;
+
+  /// Total device memory in bytes, or zero if unavailable.
   final int totalMemory;
 
+  /// Whether the device is a discrete or integrated GPU.
   bool get isGpu =>
       type == WhisperDeviceType.gpu || type == WhisperDeviceType.integratedGpu;
 }
@@ -31,16 +55,23 @@ class WhisperDevice {
 /// Model initialization options.
 @immutable
 class WhisperModelConfig {
+  /// Creates options for loading a model.
   const WhisperModelConfig({
     this.useGpu = true,
     this.flashAttention = true,
     this.gpuDevice = 0,
   });
 
+  /// Requests GPU acceleration when the platform can provide it.
   final bool useGpu;
+
+  /// Enables Flash Attention for compatible operations.
   final bool flashAttention;
+
+  /// Index of the preferred GPU in the runtime's GPU device list.
   final int gpuDevice;
 
+  /// Creates a model configuration that selects [device].
   factory WhisperModelConfig.forDevice(
     WhisperDevice device, {
     bool flashAttention = true,
