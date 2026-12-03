@@ -36,8 +36,10 @@ function(fw_guard_android_vulkan_loader)
     if (vkdev.getProperties().apiVersion < VK_API_VERSION_1_2) {
         return false;
     }
-    VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(vkdev, &device_features2);]=]
+    vkGetPhysicalDeviceFeatures2(vkdev, &device_features2);]=]
     _code "${_code}")
+  string(REPLACE "vkGetPhysicalDeviceFeatures2("
+    "VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(" _code "${_code}")
   set(_adapter "${CMAKE_CURRENT_BINARY_DIR}/whisper_android_vulkan.cpp")
   file(CONFIGURE OUTPUT "${_adapter}" CONTENT "${_code}" @ONLY)
   list(REMOVE_ITEM _sources "ggml-vulkan.cpp")

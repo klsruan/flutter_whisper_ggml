@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -70,6 +71,73 @@ void main() {
       await server.close(force: true);
       await directory.delete(recursive: true);
     }
+  });
+
+  test('pauses, resumes and cancels a model transfer', () async {
+    final bytes = List<int>.filled(4096, 7);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final directory = await Directory.systemTemp.createTemp(
+      'whisper_download_',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    var requests = 0;
+    server.listen((request) {
+      requests++;
+      request.response.contentLength = bytes.length;
+      request.response.add(bytes);
+      unawaited(request.response.close());
+    });
+    final model = WhisperModel(
+      id: 'controlled',
+      sizeBytes: bytes.length,
+      sha256: sha256.convert(bytes).toString(),
+      baseUrl: 'http://${server.address.address}:${server.port}',
+    );
+    final controller = WhisperModelDownloadController();
+    final paused = Completer<void>();
+    final progress = <int>[];
+    final download = WhisperModelManager.prepare(
+      model,
+      directoryPath: directory.path,
+      downloadController: controller,
+      onProgress: (value) {
+        progress.add(value.receivedBytes);
+        if (value.receivedBytes == 0) {
+          controller.pause();
+          paused.complete();
+        }
+      },
+    );
+    await paused.future;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(progress, [0]);
+    expect(controller.isPaused, isTrue);
+    controller.resume();
+    final path = await download;
+    expect(await File(path).readAsBytes(), bytes);
+    expect(requests, 1);
+
+    final cancel = WhisperModelDownloadController();
+    await expectLater(
+      WhisperModelManager.prepare(
+        model,
+        directoryPath: directory.path,
+        forceDownload: true,
+        downloadController: cancel,
+        onProgress: (_) {
+          cancel.pause();
+          cancel.cancel();
+        },
+      ),
+      throwsA(isA<WhisperModelDownloadCancelled>()),
+    );
+    expect(await File(path).readAsBytes(), bytes);
+    expect(
+      directory.listSync().where((file) => file.path.endsWith('.part')),
+      isEmpty,
+    );
+    expect(requests, 2);
   });
 
   test('rejects a corrupt download without leaving a partial model', () async {

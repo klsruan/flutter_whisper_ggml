@@ -7,17 +7,19 @@ import 'package:path_provider/path_provider.dart';
 
 import 'exceptions.dart';
 import 'model_catalog.dart';
+import 'model_download_controller.dart';
 import 'model_manager_validation.dart';
 import 'model_manager.dart'
     show WhisperModelDownloadCallback, WhisperModelDownloadProgress;
 
-final _inFlight = <String, Future<String>>{};
+final _inFlight = <String, ({Future<String> result, bool controlled})>{};
 
 Future<String> prepareModel(
   WhisperModel model, {
   String? directoryPath,
   bool forceDownload = false,
   WhisperModelDownloadCallback? onProgress,
+  ModelDownloadControl? control,
 }) async {
   validateModelMetadata(model);
   final directory = directoryPath == null
@@ -31,8 +33,44 @@ Future<String> prepareModel(
   final target = File(
     '${directory.path}${Platform.pathSeparator}${model.fileName}',
   );
+  final key = target.absolute.path;
+  while (true) {
+    final active = _inFlight[key];
+    if (active == null) break;
+    if (control == null && !active.controlled) return active.result;
+    final settled = active.result.then<void>((_) {}, onError: (Object _) {});
+    if (control == null) {
+      await settled;
+    } else {
+      await control.waitFor(settled);
+    }
+  }
 
+  // Reserve the target before asynchronous verification or replacement.
+  final result = _prepareTarget(
+    model,
+    target,
+    forceDownload,
+    onProgress,
+    control,
+  );
+  _inFlight[key] = (result: result, controlled: control != null);
+  try {
+    return await result;
+  } finally {
+    _inFlight.remove(key);
+  }
+}
+
+Future<String> _prepareTarget(
+  WhisperModel model,
+  File target,
+  bool forceDownload,
+  WhisperModelDownloadCallback? onProgress,
+  ModelDownloadControl? control,
+) async {
   if (!forceDownload && await _isValidCachedModel(target, model)) {
+    await control?.seal();
     onProgress?.call(
       WhisperModelDownloadProgress(
         receivedBytes: model.sizeBytes,
@@ -41,24 +79,14 @@ Future<String> prepareModel(
     );
     return target.path;
   }
-
-  final key = target.absolute.path;
-  final active = _inFlight[key];
-  if (active != null) return active;
-
-  final download = _download(model, target, onProgress);
-  _inFlight[key] = download;
-  try {
-    return await download;
-  } finally {
-    _inFlight.remove(key);
-  }
+  return _download(model, target, onProgress, control);
 }
 
 Future<String> _download(
   WhisperModel model,
   File target,
   WhisperModelDownloadCallback? onProgress,
+  ModelDownloadControl? control,
 ) async {
   final part = File(
     '${target.path}.${DateTime.now().microsecondsSinceEpoch}.part',
@@ -66,12 +94,15 @@ Future<String> _download(
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 30);
   RandomAccessFile? output;
   try {
+    await control?.checkpoint();
+    if (control != null) control.abort = () => client.close(force: true);
     final request = await client.getUrl(model.downloadUri);
     request.headers.set(
       HttpHeaders.userAgentHeader,
-      'flutter_whisper_ggml/0.2.0',
+      'flutter_whisper_ggml/0.2.1',
     );
     final response = await request.close();
+    await control?.checkpoint();
     if (response.statusCode != HttpStatus.ok) {
       await response.drain<void>();
       throw WhisperException(
@@ -103,6 +134,7 @@ Future<String> _download(
     );
 
     await for (final chunk in response) {
+      await control?.checkpoint();
       received += chunk.length;
       if (received > model.sizeBytes) {
         throw const WhisperException(
@@ -138,7 +170,7 @@ Future<String> _download(
       );
     }
 
-    if (await target.exists()) await target.delete();
+    await control?.seal();
     await part.rename(target.path);
     await File(
       '${target.path}.sha256',
@@ -155,6 +187,7 @@ Future<String> _download(
   } catch (error) {
     throw WhisperException('Could not download ${model.id}: $error');
   } finally {
+    if (control != null) control.abort = null;
     client.close(force: true);
     if (output != null) await output.close();
     if (await part.exists()) await part.delete();

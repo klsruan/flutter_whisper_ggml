@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
@@ -18,6 +19,7 @@ Future<void> main() async {
     if (storage.getItem('whisper-cache-reload') == null) {
       await WhisperModelManager.clearWebCache();
       await _testTranscription();
+      await _testDownloadControls();
       await _testWebGpu();
       await _setModelNetwork(false);
       storage.setItem('whisper-cache-reload', 'yes');
@@ -37,6 +39,46 @@ Future<void> main() async {
       .toDart;
 }
 
+Future<void> _testDownloadControls() async {
+  final control = WhisperModelDownloadController();
+  final progress = <int>[];
+  final paused = Completer<void>();
+  final loading = WhisperModelManager.prepare(
+    _model,
+    forceDownload: true,
+    downloadController: control,
+    onProgress: (value) {
+      progress.add(value.receivedBytes);
+      if (value.receivedBytes == 0) {
+        control.pause();
+        paused.complete();
+      }
+    },
+  );
+  await paused.future;
+  await Future<void>.delayed(const Duration(milliseconds: 50));
+  _check(
+    control.isPaused && progress.length == 1,
+    'Download advanced while paused.',
+  );
+  control.resume();
+  WhisperModelManager.releasePreparedModel(await loading);
+
+  final cancel = WhisperModelDownloadController();
+  try {
+    final path = await WhisperModelManager.prepare(
+      _model,
+      forceDownload: true,
+      downloadController: cancel,
+      onProgress: (_) => cancel.cancel(),
+    );
+    WhisperModelManager.releasePreparedModel(path);
+  } on WhisperModelDownloadCancelled {
+    return;
+  }
+  throw StateError('The model download was not cancelled.');
+}
+
 Future<void> _testWebGpu() async {
   final webGpuMode = Uri.base.queryParameters['webGpuMode'];
   final backend = await WebWhisperBackend.load(
@@ -51,7 +93,10 @@ Future<void> _testWebGpu() async {
       );
     }
     if (webGpuMode == 'fallback') {
-      _check(!backend.usingWebGpu, 'The blocked GPU module must fall back to CPU.');
+      _check(
+        !backend.usingWebGpu,
+        'The blocked GPU module must fall back to CPU.',
+      );
     }
     final samples = await createAudioDecoder().decode('/web_fixtures/jfk.wav');
     final result = await backend.transcribe(

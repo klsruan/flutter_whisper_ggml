@@ -4,6 +4,11 @@ All notable changes to `flutter_whisper_ggml` are documented here. This project
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.1
+
+- Added pause, resume and cancellation for model downloads on native and Web.
+- Fixed Vulkan linking against the Android API 24 loader.
+
 ## 0.2.0
 
 - Added WebGPU acceleration with a CPU WebAssembly fallback when the browser

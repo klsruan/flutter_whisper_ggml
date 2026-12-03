@@ -7,6 +7,7 @@ import 'package:web/web.dart' as web;
 
 import 'exceptions.dart';
 import 'model_catalog.dart';
+import 'model_download_controller.dart';
 import 'model_manager.dart'
     show WhisperModelDownloadCallback, WhisperModelDownloadProgress;
 import 'model_manager_validation.dart';
@@ -26,18 +27,47 @@ Future<String> prepareModel(
   String? directoryPath,
   bool forceDownload = false,
   WhisperModelDownloadCallback? onProgress,
+  ModelDownloadControl? control,
 }) async {
   validateModelMetadata(model);
   // A clearing operation invalidates old requests before removing their cache.
   while (true) {
     final clearing = _clearing;
     if (clearing == null) break;
-    await clearing.catchError((Object _) {});
+    final settled = clearing.catchError((Object _) {});
+    if (control == null) {
+      await settled;
+    } else {
+      await control.waitFor(settled);
+    }
   }
   final key =
       '${web.window.location.origin}/.flutter-whisper-models/'
       '${model.sizeBytes}/${model.sha256.toLowerCase()}';
   final requestKey = (key, forceDownload);
+  // A controller owns its transfer so cancelling it never aborts another caller.
+  if (control != null) {
+    final blob = await _prepareBlob(
+      key,
+      model,
+      forceDownload: forceDownload,
+      generation: _generation,
+      control: control,
+      onBytes: (received) => onProgress?.call(
+        WhisperModelDownloadProgress(
+          receivedBytes: received,
+          totalBytes: model.sizeBytes,
+        ),
+      ),
+    );
+    onProgress?.call(
+      WhisperModelDownloadProgress(
+        receivedBytes: model.sizeBytes,
+        totalBytes: model.sizeBytes,
+      ),
+    );
+    return web.URL.createObjectURL(blob);
+  }
   final preparation = _inFlight.putIfAbsent(requestKey, () {
     final pending = _Preparation();
     pending.result =
@@ -105,6 +135,7 @@ Future<web.Blob> _prepareBlob(
   required bool forceDownload,
   required int generation,
   required void Function(int) onBytes,
+  ModelDownloadControl? control,
 }) async {
   web.Cache? cache;
   try {
@@ -118,16 +149,19 @@ Future<web.Blob> _prepareBlob(
       if (cached != null) {
         final blob = await cached.blob().toDart;
         if (blob.size == model.sizeBytes) {
-          await _verify(blob.stream(), model);
+          await _verify(blob.stream(), model, control: control);
+          await control?.seal();
           return blob;
         }
       }
     } catch (_) {
+      control?.throwIfCancelled();
       // A failed read or integrity check falls back to a verified download.
     }
   }
 
-  final blob = await _download(model, onBytes);
+  final blob = await _download(model, onBytes, control);
+  await control?.seal();
   if (cache != null && generation == _generation) {
     try {
       await cache.put(key.toJS, web.Response(blob)).toDart;
@@ -141,9 +175,12 @@ Future<web.Blob> _prepareBlob(
 Future<web.Blob> _download(
   WhisperModel model,
   void Function(int) onBytes,
+  ModelDownloadControl? control,
 ) async {
   final controller = web.AbortController();
   try {
+    await control?.checkpoint();
+    if (control != null) control.abort = () => controller.abort();
     final response = await web.window
         .fetch(
           model.downloadUri.toString().toJS,
@@ -154,6 +191,22 @@ Future<web.Blob> _download(
       throw WhisperException(
         'Model download failed with HTTP ${response.status}: ${model.downloadUri}',
       );
+    }
+    if (control != null) {
+      final body = response.body;
+      if (body == null) {
+        throw const WhisperException('The model response has no body.');
+      }
+      onBytes(0);
+      final chunks = <JSUint8Array>[];
+      await _verify(
+        body,
+        model,
+        onBytes: onBytes,
+        control: control,
+        onChunk: chunks.add,
+      );
+      return web.Blob(chunks.toJS);
     }
     // Cloning tees the stream and replaces the original response's body.
     final copy = response.clone();
@@ -175,6 +228,8 @@ Future<web.Blob> _download(
   } catch (error) {
     controller.abort();
     throw WhisperException('Could not download ${model.id}: $error');
+  } finally {
+    if (control != null) control.abort = null;
   }
 }
 
@@ -182,6 +237,8 @@ Future<void> _verify(
   web.ReadableStream stream,
   WhisperModel model, {
   void Function(int)? onBytes,
+  ModelDownloadControl? control,
+  void Function(JSUint8Array)? onChunk,
 }) async {
   final reader = stream.getReader() as web.ReadableStreamDefaultReader;
   Digest? digest;
@@ -193,14 +250,18 @@ Future<void> _verify(
   var received = 0;
   try {
     while (true) {
+      await control?.checkpoint();
       final next = await reader.read().toDart;
+      await control?.checkpoint();
       if (next.done) break;
-      final bytes = (next.value as JSUint8Array).toDart;
+      final chunk = next.value as JSUint8Array;
+      final bytes = chunk.toDart;
       received += bytes.length;
       if (received > model.sizeBytes) {
         throw const WhisperException('The model is larger than expected.');
       }
       input.add(bytes);
+      onChunk?.call(chunk);
       if (received < model.sizeBytes) onBytes?.call(received);
     }
     input.close();

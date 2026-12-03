@@ -65,6 +65,7 @@ class FlutterWhisper {
     bool forceDownload = false,
     WhisperModelConfig config = const WhisperModelConfig(),
     WhisperModelDownloadCallback? onDownloadProgress,
+    WhisperModelDownloadController? downloadController,
     void Function(int progress)? onModelProgress,
   }) async {
     final combinedWebProgress = kIsWeb && onDownloadProgress == null
@@ -74,6 +75,7 @@ class FlutterWhisper {
       model,
       directoryPath: modelDirectory,
       forceDownload: forceDownload,
+      downloadController: downloadController,
       onProgress: combinedWebProgress == null
           ? onDownloadProgress
           : (progress) => combinedWebProgress(progress.percent ~/ 2),

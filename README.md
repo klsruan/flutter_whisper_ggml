@@ -60,7 +60,7 @@ initialize.
 
 ```yaml
 dependencies:
-  flutter_whisper_ggml: ^0.2.0
+  flutter_whisper_ggml: ^0.2.1
 ```
 
 ```dart
@@ -240,6 +240,30 @@ caching.
 
 Files named `for-tests-*` in upstream whisper.cpp contain headers but no model
 weights. They cannot transcribe audio and are rejected by the native loader.
+
+### Pause, resume and cancel a download
+
+Pass a fresh controller to `FlutterWhisper.loadModel` or
+`WhisperModelManager.prepare`, then connect its methods to your controls.
+
+```dart
+final controller = WhisperModelDownloadController();
+final loading = FlutterWhisper.loadModel(
+  model: WhisperModels.tinyEnQ5_1,
+  downloadController: controller,
+);
+// Call controller.pause(), controller.resume() or controller.cancel() from UI events.
+try {
+  final whisper = await loading;
+  // Use the session and dispose it when finished.
+} on WhisperModelDownloadCancelled {
+  // The user cancelled the transfer.
+}
+```
+
+Resume continues the current request. After the app closes or the connection
+drops, start a new download. Cancellation aborts the active request and
+preserves any previously verified cached model.
 
 ### All model downloads
 
@@ -622,7 +646,6 @@ For developer support, email [kleriston010@gmail.com](mailto:kleriston010@gmail.
 ## Known limitations
 
 - Microphone capture is application-managed.
-- Downloads do not currently expose pause, resume or cancellation.
 - Apple platforms are CI-compiled but await physical-device validation.
 - Accuracy, speed and memory depend primarily on model, quantization, audio and
   hardware.

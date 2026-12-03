@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'model_catalog.dart';
+import 'model_download_controller.dart';
 import 'model_manager_stub.dart'
     if (dart.library.io) 'model_manager_native.dart'
     if (dart.library.js_interop) 'model_manager_web.dart'
@@ -8,6 +9,9 @@ import 'model_manager_stub.dart'
 import 'model_manager_stub.dart'
     if (dart.library.js_interop) 'model_manager_web.dart'
     as web_cache;
+
+export 'model_download_controller.dart'
+    show WhisperModelDownloadController, WhisperModelDownloadCancelled;
 
 typedef WhisperModelDownloadCallback =
     void Function(WhisperModelDownloadProgress progress);
@@ -40,12 +44,20 @@ abstract final class WhisperModelManager {
     String? directoryPath,
     bool forceDownload = false,
     WhisperModelDownloadCallback? onProgress,
-  }) => implementation.prepareModel(
-    model,
-    directoryPath: directoryPath,
-    forceDownload: forceDownload,
-    onProgress: onProgress,
-  );
+    WhisperModelDownloadController? downloadController,
+  }) {
+    Future<String> prepare(ModelDownloadControl? control) =>
+        implementation.prepareModel(
+          model,
+          directoryPath: directoryPath,
+          forceDownload: forceDownload,
+          onProgress: onProgress,
+          control: control,
+        );
+    return downloadController == null
+        ? prepare(null)
+        : runControlledDownload(downloadController, prepare);
+  }
 
   /// Clears this plugin's model cache for the current browser origin.
   /// Throws [UnsupportedError] on native platforms.
